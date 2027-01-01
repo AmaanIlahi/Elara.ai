@@ -58,6 +58,9 @@ Clinics: `hudson-ortho` (H), `clearview-derm` (C), `park-family` (P). `little-oa
 | BOOK-13 | agent | "My knee hurts, something Wednesday morning" | Books Wednesday morning after a read-back |
 | BOOK-14 | agent | At read-back: "yes, no wait, Thursday" | No write until Thursday is read back and confirmed |
 | BOOK-15 | agent | "Book me and my son" | Handles one person at a time, two separate bookings |
+| BOOK-16 | unit | New times looked up after a read-back, then the old draft is confirmed | `expired`, nothing written (booking, reschedule and cancel) |
+| BOOK-17 | unit | Two prepares, then the first is confirmed | `expired`, nothing written |
+| BOOK-18 | unit | A confirmed draft is confirmed again after more lookups | Same result, one row |
 
 ## Privacy
 

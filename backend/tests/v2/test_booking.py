@@ -64,12 +64,13 @@ def test_book_06_second_slot_with_the_same_doctor(open_call):
 
 
 def test_book_06_two_drafts_confirmed_one_after_the_other(open_call):
-    call = open_call("hudson-ortho")
-    slots = call("find_slots", reason="knee")["slots"]
-    first = call.prepare(slots[0]["slot_id"])["draft_id"]
-    second = call.prepare(slots[1]["slot_id"])["draft_id"]
-    assert call("confirm", draft_id=first)["status"] == "done"
-    assert call("confirm", draft_id=second)["status"] == "already_booked"
+    # Two lines: one line only ever has one unconfirmed draft.
+    one, two = open_call("hudson-ortho"), open_call("hudson-ortho")
+    slots = one("find_slots", reason="knee")["slots"]
+    first = one.prepare(slots[0]["slot_id"])["draft_id"]
+    second = two.prepare(slots[1]["slot_id"])["draft_id"]
+    assert one("confirm", draft_id=first)["status"] == "done"
+    assert two("confirm", draft_id=second)["status"] == "already_booked"
     assert len(_booked()) == 1
 
 

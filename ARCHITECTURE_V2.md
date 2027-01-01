@@ -71,6 +71,7 @@ Browser (Next.js on Vercel)
 8. **A pending review is not a booking.** The agent says "the front desk will review this and call you back at the number you gave". It never says "you're booked", and never promises a text or email, because we send neither.
 9. **If the calendar cannot be read, no slot is offered.**
 10. **No names, dates of birth, phone numbers, codes or transcripts in logs or events.** Events carry initials at most.
+11. **Only the latest unconfirmed draft can be written.** `find_slots` deletes the line's unconfirmed drafts, and a new draft from `prepare_booking` or `prepare_change` deletes the older ones, so `confirm` on an old one answers `expired` and writes nothing. Confirmed drafts keep their result, so a repeated `confirm` gives the same answer. This cannot catch a caller who changes their mind when the model calls no tool.
 
 ## 4. Privacy policy at the desk
 
@@ -209,7 +210,7 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 - `prepare_change` needs a successful `find_my_appointment` on the same line. With two upcoming visits, `doctor` says which one; without it the answer is `which_visit`.
 - The `prepare_booking` read-back spells the first and last name letter by letter and gives the whole phone number in groups of single digits. Neither goes into events or logs. A number with fewer than 10 digits is `invalid`, and the answer says how many were heard. The server cannot tell if the model invented a digit: only the read-back and the caller can.
 - The agent collects details one per turn (first name, last name with spelling, date of birth, phone), lets spelled letters override the word it heard, and on a correction asks only for the wrong detail.
-- `confirm` can answer `already_booked` when two drafts for the same patient and doctor were prepared before either was confirmed.
+- `confirm` can answer `already_booked` when two lines prepared drafts for the same patient and doctor before either was confirmed.
 - `find_slots` and `prepare_booking` scan `reason` for emergency wording (chest pain or pressure, breathing trouble, stroke signs, heavy bleeding, self-harm), and so does `request_callback`. The patterns are in `agent/safety.py`; they match whole words and leave ordinary complaints alone. A list can't cover every wording, so the prompt also tells the agent to say 911 or 988 itself. On a hit they return `emergency` with 911 or 988 wording and book nothing. v1 answers "chest pain" with the office phone number.
 - `suggest_clinic` reads the public part of each config. It never opens a clinic database.
 - A reschedule moves the row in one transaction, so a failure keeps the old visit.

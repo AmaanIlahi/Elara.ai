@@ -148,7 +148,8 @@ def test_calendar_offline_offers_and_books_nothing(config, schedule, store):
     slot = schedule.open_slots()[-1]
     draft = _prepare(call, slot, "1990-01-01" if config.booking.patient_age.max >= 40 else "2020-01-01")["draft_id"]
     set_calendar_offline(VISITOR_A, config.id, True)
+    # confirm first: looking for times again would delete the draft.
+    assert call("confirm", draft_id=draft)["status"] == "calendar_unavailable"
     found = call("find_slots", reason=config.doctors[0].treats[0])
     assert found["status"] == "calendar_unavailable" and "slots" not in found
-    assert call("confirm", draft_id=draft)["status"] == "calendar_unavailable"
     assert store.all("SELECT * FROM appointments WHERE is_seed = 0") == []

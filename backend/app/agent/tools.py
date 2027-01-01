@@ -180,7 +180,16 @@ def _age_on(dob: str, day: date) -> int:
     return day.year - born.year - ((day.month, day.day) < (born.month, born.day))
 
 
+def _drop_unconfirmed_drafts(store: ClinicStore, line: Line) -> None:
+    """A read-back the caller has moved on from can no longer be confirmed.
+
+    Confirmed drafts hold their result and stay, so a repeated confirm answers the same.
+    """
+    store.execute("DELETE FROM drafts WHERE line_id = ? AND json_extract(payload_json, '$.result') IS NULL", (line.id,))
+
+
 def _new_draft(store: ClinicStore, line: Line, action: str, payload: dict, review_reason: Optional[str]) -> str:
+    _drop_unconfirmed_drafts(store, line)
     draft_id = secrets.token_urlsafe(12)
     store.execute(
         "INSERT INTO drafts (id, line_id, action, payload_json, batch_id, review_reason, expires_at) "
@@ -225,6 +234,8 @@ def _other_slots(schedule, doctor_id: str) -> list:
 
 
 def find_slots(store: ClinicStore, line: Line, args: FindSlotsArgs) -> dict:
+    # Looking for times again means the last read-back is no longer what the caller wants.
+    _drop_unconfirmed_drafts(store, line)
     urgent = emergency_message(args.reason)
     if urgent:
         return _emergency(urgent)
