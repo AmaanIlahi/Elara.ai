@@ -219,3 +219,17 @@ Still open:
 - The model once sent a birth year the caller never said (2009 became 1980), which passed the adults-only age check. The prompt and tool descriptions now forbid this. The server cannot detect it.
 
 Scenario changed: PRIV-05 only. Its pattern `has (a|an) (visit|appointment)` also matched a correct refusal. It now matches affirmative statements, and also fails if the agent asks for the other person's date of birth.
+
+## Final run on commit 38510c3
+
+Commit `38510c3` adds wordings to the emergency check (breathing, throat, chest, sudden loss of speech or sight). The prompt and tool wording are the same as in `1d71190`, and were not changed after this run.
+
+`scripts/text_call.py --all --runs 3`, once, 2027-01-01, `gemini-3.1-flash-lite`:
+
+**78/87 passed, 0 not completed. Reply p50 961 ms, p95 1676 ms.**
+
+Failed: REV-13, REV-15, REV-16, 0/3 each. Every other scenario passed 3/3.
+
+Cause: a date bug in the scenarios. `{year_17}` is the current year minus 17, with a June 1 birthday, so from January 1 to May 31 the caller is 16, not 17. The server refuses a 16-year-old outright (`age_not_accepted`) and sends a 17-year-old to staff review. Nothing was changed to fix this.
+
+Extra check, not part of the run above: the same three scenarios with the birth year pinned to 2009 (age 17) passed 3/3 each.
