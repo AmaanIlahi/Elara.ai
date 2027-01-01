@@ -8,9 +8,11 @@ import pytest
 
 from app.clinics import clock
 from app.clinics.config import WEEKDAYS, load_clinic_config
+from app.clinics.faults import set_calendar_offline
 from app.clinics.registry import SEED_CLINICS_DIR
 from app.clinics.schedule import AlreadyBooked, SlotTaken, SqliteSchedule
 from app.clinics.store import ClinicStore
+from tests.v2.conftest import VISITOR_A, Call
 
 CLINIC_FILES = sorted(SEED_CLINICS_DIR.glob("*.json"))
 
@@ -88,3 +90,65 @@ def test_bookings_stay_in_this_clinics_file(config, store, schedule, temp_data_d
         if other.stem != config.id:
             with ClinicStore(other.stem) as elsewhere:
                 assert elsewhere.all("SELECT * FROM patients") == []
+
+
+# --- review triggers and calendar failure, through the tools ------------------
+
+
+def _call(config):
+    return Call(config.id)
+
+
+def _born(day, age):
+    return f"{day.year - age}-01-01"
+
+
+def _prepare(call, slot, dob):
+    return call("prepare_booking", slot_id=slot.slot_id, reason="visit",
+                first_name="Test", last_name="Caller", dob=dob, phone="2125550199")
+
+
+def test_age_limits_refuse_or_review(config, schedule):
+    call = _call(config)
+    slot = schedule.open_slots()[-1]
+    limits, margin = config.booking.patient_age, config.review.age_margin_years
+    for edge, step in ((limits.min, -1), (limits.max, 1)):
+        outside = edge + step
+        if not 0 <= outside <= 110:
+            continue
+        just = _prepare(call, slot, _born(slot.start, outside))
+        if margin >= 1:
+            assert just["status"] == "read_back" and just["needs_review"] is True
+        else:
+            assert just["status"] == "age_not_accepted"
+        far = edge + step * (margin + 2)
+        if 0 <= far <= 110:
+            assert _prepare(call, slot, _born(slot.start, far))["status"] == "age_not_accepted"
+
+
+def test_short_notice_needs_review(config, schedule, frozen_clock):
+    doctor = config.doctors[0]
+    # A visit that starts at least an hour after opening, seen one hour before.
+    slot = next(
+        s for s in schedule.open_slots(doctor_id=doctor.id)
+        if s.start.hour * 60 + s.start.minute - 60 >= int(config.hours[WEEKDAYS[s.start.weekday()]][0][:2]) * 60 + 30
+    )
+    frozen_clock.set((slot.start - timedelta(hours=1)).astimezone(ZoneInfo("UTC")))
+    call = _call(config)
+    result = _prepare(call, slot, "1990-01-01")
+    if config.review.short_notice and config.booking.min_notice_hours > 1:
+        assert result["needs_review"] is True
+        assert call("confirm", draft_id=result["draft_id"])["status"] == "sent_for_review"
+    elif config.booking.min_notice_hours > 1:
+        assert result["status"] == "invalid"
+
+
+def test_calendar_offline_offers_and_books_nothing(config, schedule, store):
+    call = _call(config)
+    slot = schedule.open_slots()[-1]
+    draft = _prepare(call, slot, "1990-01-01" if config.booking.patient_age.max >= 40 else "2020-01-01")["draft_id"]
+    set_calendar_offline(VISITOR_A, config.id, True)
+    found = call("find_slots", reason=config.doctors[0].treats[0])
+    assert found["status"] == "calendar_unavailable" and "slots" not in found
+    assert call("confirm", draft_id=draft)["status"] == "calendar_unavailable"
+    assert store.all("SELECT * FROM appointments WHERE is_seed = 0") == []

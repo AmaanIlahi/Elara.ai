@@ -96,7 +96,7 @@ class SqliteSchedule(ScheduleSource):
     def _local_now(self) -> datetime:
         return clock.local_now(self.config.timezone)
 
-    def _grid(self, include_short_notice: bool) -> List[Slot]:
+    def _grid(self, include_short_notice: bool, any_notice: bool = False) -> List[Slot]:
         """Every slot the config produces in the bookable window, booked or not."""
         config = self.config
         zone = ZoneInfo(config.timezone)
@@ -105,7 +105,9 @@ class SqliteSchedule(ScheduleSource):
         notice = timedelta(hours=config.booking.min_notice_hours)
         # A slot inside the notice window needs staff approval, which only makes
         # sense while someone is at the desk.
-        short_ok = include_short_notice and config.review.short_notice and clinic_is_open(config, now)
+        short_ok = any_notice or (
+            include_short_notice and config.review.short_notice and clinic_is_open(config, now)
+        )
 
         slots = []
         for offset in range(config.booking.max_days_ahead + 1):
@@ -141,9 +143,13 @@ class SqliteSchedule(ScheduleSource):
             and (day is None or slot.start.date() == day)
         ]
 
-    def slot(self, slot_id: str) -> Optional[Slot]:
-        """The slot with this id if the config produces it right now (booked or not)."""
-        return next((s for s in self._grid(include_short_notice=True) if s.slot_id == slot_id), None)
+    def slot(self, slot_id: str, any_notice: bool = False) -> Optional[Slot]:
+        """The slot with this id if the config produces it right now (booked or not).
+
+        any_notice is for staff, who may approve a visit inside the notice window.
+        """
+        grid = self._grid(include_short_notice=True, any_notice=any_notice)
+        return next((s for s in grid if s.slot_id == slot_id), None)
 
     def is_free(self, slot: Slot) -> bool:
         return (

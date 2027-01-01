@@ -5,7 +5,11 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from app.agent.runner import run_tool_calls
 from app.clinics import clock
+from app.clinics.registry import get_clinic
+from app.clinics.store import ClinicStore
+from app.lines import service
 from app.main import app
 
 # Tuesday 5 January 2027, 10:00 in New York.
@@ -87,3 +91,56 @@ def add_clinic(temp_data_dir):
         return path
 
     return add
+
+
+# --- helpers for driving tools on a line --------------------------------------
+
+VISITOR_A = "a" * 32
+VISITOR_B = "b" * 32
+
+JANE = {"first_name": "Jane", "last_name": "Rowe", "dob": "1990-03-04", "phone": "212-555-0177"}
+OTTO = {"first_name": "Otto", "last_name": "Vance", "dob": "1984-07-19", "phone": "212-555-0178"}
+
+
+class Call:
+    """One open line. call("tool", arg=...) returns that tool's result."""
+
+    def __init__(self, clinic_id, visitor=VISITOR_A):
+        self.clinic_id = clinic_id
+        self.line_id = service.open_line(get_clinic(clinic_id), visitor, "test-client").id
+
+    def __call__(self, tool, batch=None, **args):
+        return run_tool_calls(self.line_id, [{"id": "c1", "name": tool, "arguments": args}], batch)[0]["result"]
+
+    def slot(self, reason, **args):
+        found = self("find_slots", reason=reason, **args)
+        assert found["status"] == "ok", found
+        return found["slots"][0]["slot_id"]
+
+    def prepare(self, slot_id, person=JANE, reason="visit"):
+        return self("prepare_booking", slot_id=slot_id, reason=reason, **person)
+
+    def book(self, slot_id, person=JANE, reason="visit"):
+        prepared = self.prepare(slot_id, person, reason)
+        assert prepared["status"] == "read_back", prepared
+        return self("confirm", draft_id=prepared["draft_id"])
+
+    def verify(self, person=JANE):
+        identity = {k: person[k] for k in ("first_name", "last_name", "dob")}
+        return self("find_my_appointment", **identity)
+
+
+@pytest.fixture
+def open_call():
+    return Call
+
+
+def rows(clinic_id, sql, params=()):
+    with ClinicStore(clinic_id) as store:
+        return [dict(r) for r in store.all(sql, params)]
+
+
+def visitor_rows(clinic_id, table):
+    """Rows that are not seed data. Drafts only ever come from visitors."""
+    where = "" if table == "drafts" else " WHERE is_seed = 0"
+    return rows(clinic_id, f"SELECT * FROM {table}{where}")

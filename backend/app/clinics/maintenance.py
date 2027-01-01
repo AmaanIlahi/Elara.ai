@@ -32,10 +32,7 @@ def delete_old_platform_data(platform: PlatformStore) -> None:
         platform.execute(
             "DELETE FROM call_metrics WHERE line_id IN (SELECT id FROM lines WHERE started_at < ?)", (cutoff,)
         )
-        platform.execute(
-            "DELETE FROM faults WHERE visitor_id NOT IN (SELECT visitor_id FROM lines WHERE started_at >= ?)",
-            (cutoff,),
-        )
+        platform.execute("DELETE FROM faults WHERE created_at < ?", (cutoff,))
         platform.execute("DELETE FROM lines WHERE started_at < ?", (cutoff,))
 
 

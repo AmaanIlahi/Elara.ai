@@ -18,6 +18,8 @@ from app.routes.voice import router as voice_router
 from app.routes.appointments import router as appointments_router
 from app.clinics.maintenance import run_startup_maintenance
 from app.lines.routes import router as lines_router
+from app.agent.webhook import router as lines_webhook_router
+from app.reviews.routes import router as reviews_router
 
 
 @asynccontextmanager
@@ -85,3 +87,5 @@ app.include_router(practice_router, prefix=settings.api_v1_prefix)
 app.include_router(voice_router, prefix=settings.api_v1_prefix)
 app.include_router(appointments_router, prefix=settings.api_v1_prefix)
 app.include_router(lines_router, prefix=settings.api_v1_prefix)
+app.include_router(lines_webhook_router, prefix=settings.api_v1_prefix)
+app.include_router(reviews_router, prefix=settings.api_v1_prefix)

@@ -12,6 +12,7 @@ class Line:
     verified_patient_id: Optional[int] = None
     failed_lookups: int = 0
     started_at: str = ""
+    batch_id: Optional[str] = None  # the webhook request being handled; not stored
 
     @classmethod
     def from_row(cls, row) -> "Line":

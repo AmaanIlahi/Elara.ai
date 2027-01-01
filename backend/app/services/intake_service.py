@@ -2,6 +2,8 @@ from typing import Dict, Any, Optional, Tuple
 import re
 from datetime import date, datetime
 
+from app.services.spoken_dates import parse_spoken_dob
+
 
 REQUIRED_INTAKE_FIELDS = [
     "first_name",
@@ -183,7 +185,7 @@ def normalize_dob(value: str) -> Optional[str]:
         except ValueError:
             continue
 
-    return None
+    return parse_spoken_dob(normalized)
 
 
 def sanitize_text(value: str) -> str:

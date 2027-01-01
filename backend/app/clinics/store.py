@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS faults (
     visitor_id TEXT NOT NULL,
     clinic_id TEXT NOT NULL,
     kind TEXT NOT NULL,
+    created_at TEXT NOT NULL,
     PRIMARY KEY (visitor_id, clinic_id, kind)
 );
 CREATE TABLE IF NOT EXISTS call_metrics (
@@ -116,7 +117,8 @@ class Database:
 
     def __init__(self, path: Path, schema: str):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(path, timeout=5, isolation_level=None)
+        # 2 s: the calendar read timeout in ARCHITECTURE_V2.md section 14.
+        self.conn = sqlite3.connect(path, timeout=2, isolation_level=None)
         try:
             self.conn.row_factory = sqlite3.Row
             self.conn.execute("PRAGMA journal_mode=WAL")

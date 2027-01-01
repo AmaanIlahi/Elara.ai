@@ -75,6 +75,18 @@ def is_live(line: Optional[Line]) -> bool:
     return line.started_at >= clock.stamp(clock.utcnow() - MAX_LINE_AGE)
 
 
+def record_failed_lookup(line: Line) -> None:
+    line.failed_lookups += 1
+    with PlatformStore() as platform:
+        platform.execute("UPDATE lines SET failed_lookups = ? WHERE id = ?", (line.failed_lookups, line.id))
+
+
+def set_verified_patient(line: Line, patient_id: int) -> None:
+    line.verified_patient_id = patient_id
+    with PlatformStore() as platform:
+        platform.execute("UPDATE lines SET verified_patient_id = ? WHERE id = ?", (patient_id, line.id))
+
+
 def end_line(line_id: str, outcome: Optional[str] = None) -> bool:
     """Close a line: drop its drafts and verification. Bookings and reviews stay.
 

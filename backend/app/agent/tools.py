@@ -1,0 +1,608 @@
+"""The nine tools (ARCHITECTURE_V2.md section 7).
+
+Every tool is tool(store, line, args). The store is already open and is the only
+way to patient data, so no tool can reach another clinic. `say` is a short
+sentence the agent can speak.
+"""
+
+import json
+import secrets
+from datetime import date, datetime, timedelta
+from typing import Literal, Optional
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.agent.matching import (
+    doctor_by_name,
+    doctors_for_reason,
+    parse_day,
+    part_of_day_matches,
+    spoken_phone,
+    words,
+)
+from app.agent.safety import emergency_message
+from app.clinics import clock
+from app.clinics.config import ClinicConfig
+from app.clinics.faults import calendar_is_offline, schedule_for
+from app.clinics.registry import get_clinic, load_clinics
+from app.clinics.schedule import (
+    START_FORMAT,
+    AlreadyBooked,
+    CalendarUnavailable,
+    SlotTaken,
+    WriteOutcomeUnknown,
+)
+from app.clinics.store import ClinicStore
+from app.lines import service as lines
+from app.lines.models import Line
+from app.services.intake_service import normalize_dob, normalize_us_phone, validate_dob
+
+DRAFT_TTL = timedelta(minutes=5)
+MAX_FAILED_LOOKUPS = 5
+MAX_SLOTS = 3
+MAX_TEXT = 300
+
+
+# --- arguments ---------------------------------------------------------------
+# Every field has a default, so a missing value becomes an "invalid" answer the
+# agent can act on, not an error. Unknown arguments are dropped.
+
+
+class Args(BaseModel):
+    model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True)
+
+
+class FindSlotsArgs(Args):
+    reason: str = Field("", description="Why the caller wants a visit, in their words")
+    day: str = Field("", description="A weekday, 'today', 'tomorrow', 'January 7' or YYYY-MM-DD")
+    part_of_day: str = Field("", description="morning, afternoon or evening")
+    doctor: str = Field("", description="Doctor's last name, if the caller asked for one")
+
+
+class PrepareBookingArgs(Args):
+    slot_id: str = Field("", description="slot_id from find_slots")
+    first_name: str = Field("", description="Patient's first name")
+    last_name: str = Field("", description="Patient's last name")
+    dob: str = Field("", description="Patient's date of birth")
+    phone: str = Field("", description="Patient's 10-digit US phone number")
+    reason: str = Field("", description="Reason for the visit")
+
+
+class IdentityArgs(Args):
+    first_name: str = Field("", description="Patient's first name")
+    last_name: str = Field("", description="Patient's last name")
+    dob: str = Field("", description="Patient's date of birth")
+
+
+class PrepareChangeArgs(Args):
+    action: str = Field("", description="reschedule or cancel", json_schema_extra={"enum": ["reschedule", "cancel"]})
+    slot_id: str = Field("", description="New slot_id from find_slots, when rescheduling")
+    doctor: str = Field("", description="Doctor of the visit to change, if the caller has more than one")
+
+
+class ConfirmArgs(Args):
+    draft_id: str = Field("", description="draft_id from prepare_booking or prepare_change")
+
+
+class PatientDetailsArgs(IdentityArgs):
+    code: str = Field("", description="Security code, if the caller gives one")
+
+
+class CallbackArgs(Args):
+    first_name: str = Field("", description="Caller's first name")
+    phone: str = Field("", description="10-digit number to call back")
+    reason: str = Field("", description="What they need, in one short sentence")
+    topic: str = Field("", description="One or two words, for example billing")
+
+
+class SuggestClinicArgs(Args):
+    need: str = Field("", description="What the caller is looking for")
+
+
+class SwitchLineArgs(Args):
+    clinic_name: str = Field("", description="Name of the clinic the caller asked for")
+
+
+# --- helpers -----------------------------------------------------------------
+
+
+def _result(status: str, say: str, **extra) -> dict:
+    return {"status": status, "say": say, **extra}
+
+
+def _when(start_at: str) -> str:
+    moment = datetime.strptime(start_at, START_FORMAT)
+    hour = moment.strftime("%I").lstrip("0")
+    return f"{moment.strftime('%A')}, {moment.strftime('%B')} {moment.day} at {hour}:{moment.strftime('%M %p')}"
+
+
+def _spoken_date(value: str) -> str:
+    day = date.fromisoformat(value)
+    return f"{day.strftime('%B')} {day.day}, {day.year}"
+
+
+def _doctor_name(config: ClinicConfig, doctor_id: str) -> str:
+    doctor = config.doctor(doctor_id)
+    return doctor.name if doctor else "the doctor"
+
+
+def _slot_item(slot) -> dict:
+    return {"slot_id": slot.slot_id, "doctor": slot.doctor_name, "when": _when(slot.start_at)}
+
+
+def _listed(items) -> str:
+    return "; ".join(f"{i['when']} with {i['doctor']}" for i in items)
+
+
+def _unavailable() -> dict:
+    return _result(
+        "calendar_unavailable",
+        "I can't check the calendar right now. I can take your name and number so the front desk calls you back.",
+    )
+
+
+def _emergency(message: str) -> dict:
+    return _result("emergency", message)
+
+
+def _clean_name(value: str) -> Optional[str]:
+    name = " ".join((value or "").split())
+    if not name or len(name) > 60 or not all(c.isalpha() or c in " -'.\u2019" for c in name):
+        return None
+    return name
+
+
+def _dob(value: str) -> Optional[str]:
+    parsed = normalize_dob(value or "")
+    return parsed if parsed and validate_dob(parsed, today=clock.utcnow().date()) else None
+
+
+def _age_on(dob: str, day: date) -> int:
+    born = date.fromisoformat(dob)
+    return day.year - born.year - ((day.month, day.day) < (born.month, born.day))
+
+
+def _new_draft(store: ClinicStore, line: Line, action: str, payload: dict, review_reason: Optional[str]) -> str:
+    draft_id = secrets.token_urlsafe(12)
+    store.execute(
+        "INSERT INTO drafts (id, line_id, action, payload_json, batch_id, review_reason, expires_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            draft_id,
+            line.id,
+            action,
+            json.dumps(payload),
+            line.batch_id,
+            review_reason,
+            clock.stamp(clock.utcnow() + DRAFT_TTL),
+        ),
+    )
+    return draft_id
+
+
+def _file_review(store: ClinicStore, line: Line, kind: str, reason_code: str, payload: dict, phone: str) -> str:
+    review_id = secrets.token_urlsafe(12)
+    store.execute(
+        "INSERT INTO reviews (id, line_id, visitor_id, kind, reason_code, payload_json, callback_phone, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            review_id,
+            line.id,
+            line.visitor_id,
+            kind,
+            reason_code,
+            json.dumps(payload),
+            phone,
+            clock.stamp(clock.utcnow()),
+        ),
+    )
+    return review_id
+
+
+def _other_slots(schedule, doctor_id: str) -> list:
+    return [_slot_item(s) for s in schedule.open_slots(doctor_id=doctor_id)[:MAX_SLOTS]]
+
+
+# --- tools -------------------------------------------------------------------
+
+
+def find_slots(store: ClinicStore, line: Line, args: FindSlotsArgs) -> dict:
+    urgent = emergency_message(args.reason)
+    if urgent:
+        return _emergency(urgent)
+    config = get_clinic(store.clinic_id)
+    schedule = schedule_for(store, config, line.visitor_id)
+
+    doctors = doctor_by_name(config, args.doctor) if args.doctor else doctors_for_reason(config, args.reason)
+    if not doctors:
+        treats = sorted({t for d in config.doctors for t in d.treats})
+        return _result(
+            "not_treated_here",
+            f"I don't see that among what {config.name} treats: {', '.join(treats)}.",
+        )
+
+    today = clock.local_today(config.timezone)
+    understood, day_filter = parse_day(args.day, today)
+    if not understood:
+        return _result("none", "I didn't catch which day you meant. Which day would you like?")
+
+    def wanted(slot):
+        return (
+            slot.doctor_id in {d.id for d in doctors}
+            and (day_filter is None or day_filter(slot.start.date()))
+            and part_of_day_matches(args.part_of_day, slot.start.hour)
+        )
+
+    try:
+        every = [s for s in schedule.open_slots(include_short_notice=True) if wanted(s)]
+    except CalendarUnavailable:
+        return _unavailable()
+
+    normal = [_slot_item(s) for s in every if not s.short_notice][:MAX_SLOTS]
+    if normal:
+        return _result("ok", f"I have {_listed(normal)}.", slots=normal)
+    short = [_slot_item(s) for s in every if s.short_notice][:MAX_SLOTS]
+    if short:
+        return _result(
+            "review_only",
+            f"I have {_listed(short)}, but that is short notice, so the front desk has to approve it first.",
+            slots=short,
+        )
+    return _result("none", "I don't have anything matching that. Would another day or time work?")
+
+
+def prepare_booking(store: ClinicStore, line: Line, args: PrepareBookingArgs) -> dict:
+    urgent = emergency_message(args.reason)
+    if urgent:
+        return _emergency(urgent)
+    config = get_clinic(store.clinic_id)
+    # "already_booked" below says a patient exists. Once lookups are locked, refuse
+    # everyone alike, so this can't be used to keep probing.
+    if line.failed_lookups >= MAX_FAILED_LOOKUPS:
+        return _result("invalid", f"I can't take a booking on this call. {config.handoff}")
+    schedule = schedule_for(store, config, line.visitor_id)
+
+    first, last = _clean_name(args.first_name), _clean_name(args.last_name)
+    dob = _dob(args.dob)
+    phone = normalize_us_phone(spoken_phone(args.phone))
+    missing = [
+        label
+        for label, value in (("first name", first), ("last name", last), ("date of birth", dob), ("phone number", phone))
+        if not value
+    ]
+    if missing:
+        return _result("invalid", f"I need a valid {', '.join(missing)}.", fields=missing)
+
+    try:
+        slot = schedule.slot(args.slot_id)
+        if slot is None:
+            return _result("invalid", "That isn't an open time. Let me look up the times again.")
+        if not schedule.is_free(slot):
+            return _result("slot_taken", "That time has just been taken.", slots=_other_slots(schedule, slot.doctor_id))
+
+        review_reason = "short_notice" if slot.short_notice else None
+        age = _age_on(dob, slot.start.date())
+        limits = config.booking.patient_age
+        if not limits.min <= age <= limits.max:
+            margin = config.review.age_margin_years
+            if not limits.min - margin <= age <= limits.max + margin:
+                return _result(
+                    "age_not_accepted",
+                    f"I'm sorry, {config.name} sees patients aged {limits.min} to {limits.max}.",
+                )
+            review_reason = "age_margin"
+
+        patient = store.find_patient(first, last, dob)
+        if patient and any(a["doctor_id"] == slot.doctor_id for a in schedule.find(patient["id"])):
+            # This confirms the patient exists, so it counts toward the lookup limit.
+            lines.record_failed_lookup(line)
+            return _result(
+                "already_booked",
+                f"There is already an upcoming visit with {slot.doctor_name}. I can reschedule it instead.",
+            )
+    except CalendarUnavailable:
+        return _unavailable()
+
+    draft_id = _new_draft(
+        store,
+        line,
+        "book",
+        {
+            "first_name": first,
+            "last_name": last,
+            "dob": dob,
+            "phone": phone,
+            "doctor_id": slot.doctor_id,
+            "start_at": slot.start_at,
+            "reason": args.reason[:MAX_TEXT],
+        },
+        review_reason,
+    )
+    approval = " The front desk has to approve this one." if review_reason else ""
+    return _result(
+        "read_back",
+        f"Let me read that back: {first} {last}, born {_spoken_date(dob)}, {slot.doctor_name} on "
+        f"{_when(slot.start_at)}, phone ending {phone[-4:]}.{approval} Is that right?",
+        draft_id=draft_id,
+        needs_review=bool(review_reason),
+    )
+
+
+def _no_match(line: Line, config: ClinicConfig) -> dict:
+    # One wording for every miss, so it never says which detail was wrong.
+    follow_up = "Could you spell your last name for me?" if line.failed_lookups == 1 else config.handoff
+    return _result("no_match", f"I couldn't find an upcoming visit under those details. {follow_up}")
+
+
+def find_my_appointment(store: ClinicStore, line: Line, args: IdentityArgs) -> dict:
+    config = get_clinic(store.clinic_id)
+    if line.failed_lookups >= MAX_FAILED_LOOKUPS:
+        return _result("locked", f"I can't look up any more visits on this call. {config.handoff}")
+    schedule = schedule_for(store, config, line.visitor_id)
+    dob = _dob(args.dob)
+    try:
+        patient = store.find_patient(args.first_name, args.last_name, dob) if dob else None
+        # Asked even without a patient, so an outage looks the same for everyone.
+        visits = schedule.find(patient["id"] if patient else 0)
+    except CalendarUnavailable:
+        return _unavailable()
+    if not visits:
+        lines.record_failed_lookup(line)
+        return _no_match(line, config)
+
+    lines.set_verified_patient(line, patient["id"])
+    items = [{"doctor": _doctor_name(config, v["doctor_id"]), "when": _when(v["start_at"])} for v in visits]
+    return _result("ok", f"I found {_listed(items)}.", visits=items)
+
+
+def prepare_change(store: ClinicStore, line: Line, args: PrepareChangeArgs) -> dict:
+    config = get_clinic(store.clinic_id)
+    not_verified = _result("not_verified", "First I need your name and date of birth to find the visit.")
+    if not line.verified_patient_id:
+        return not_verified
+    action = args.action.strip().lower()
+    if action not in ("reschedule", "cancel"):
+        return _result("invalid", "Would you like to reschedule or cancel?")
+    schedule = schedule_for(store, config, line.visitor_id)
+
+    try:
+        visits = schedule.find(line.verified_patient_id)
+        if not visits:
+            return not_verified
+        slot = None
+        if action == "reschedule":
+            slot = schedule.slot(args.slot_id)
+            if slot is None:
+                return _result("invalid", "I need a new time first. Which day would you like?")
+            if not schedule.is_free(slot):
+                return _result("slot_taken", "That time is taken.", slots=_other_slots(schedule, slot.doctor_id))
+        if args.doctor:
+            ids = {d.id for d in doctor_by_name(config, args.doctor)}
+            visits = [v for v in visits if v["doctor_id"] in ids]
+        elif slot is not None and any(v["doctor_id"] == slot.doctor_id for v in visits):
+            visits = [v for v in visits if v["doctor_id"] == slot.doctor_id]
+    except CalendarUnavailable:
+        return _unavailable()
+
+    if len(visits) != 1:
+        return _result("which_visit", "Which visit do you mean? Tell me the doctor's name.")
+    visit = visits[0]
+    current = f"your visit with {_doctor_name(config, visit['doctor_id'])} on {_when(visit['start_at'])}"
+    payload = {
+        "appointment_id": visit["id"],
+        "patient_id": line.verified_patient_id,
+        "old_start_at": visit["start_at"],
+        "doctor_id": slot.doctor_id if slot else visit["doctor_id"],
+        "start_at": slot.start_at if slot else visit["start_at"],
+    }
+    review_reason = "short_notice" if slot is not None and slot.short_notice else None
+    draft_id = _new_draft(store, line, action, payload, review_reason)
+    if slot is None:
+        say = f"Just to check: cancel {current}?"
+    else:
+        say = f"Just to check: move {current} to {_when(slot.start_at)} with {slot.doctor_name}?"
+    if review_reason:
+        say += " The front desk has to approve this one."
+    return _result("read_back", say, draft_id=draft_id, needs_review=bool(review_reason))
+
+
+SENT_SAY = "The front desk will review this and call you back at the number you gave."
+
+
+def _review_for_draft(store, line, action: str, payload: dict, reason_code: str) -> dict:
+    data = {"action": action, **payload}
+    phone = payload.get("phone")
+    if action != "book":
+        patient = store.one("SELECT * FROM patients WHERE id = ?", (payload["patient_id"],))
+        phone = patient["phone"]
+        data.update(first_name=patient["first_name"], last_name=patient["last_name"], dob=patient["dob"])
+    if action == "book":
+        data = {
+            "action": action,
+            "doctor_id": payload["doctor_id"],
+            "start_at": payload["start_at"],
+            "reason": payload["reason"],
+            "patient": {k: payload[k] for k in ("first_name", "last_name", "dob", "phone")},
+        }
+    _file_review(store, line, "booking", reason_code, data, phone)
+    return _result("sent_for_review", SENT_SAY)
+
+
+def _write_draft(store, line, config, schedule, draft) -> dict:
+    """Carry out a confirmed draft. Raises the schedule's errors."""
+    action, payload = draft["action"], json.loads(draft["payload_json"])
+    review_reason = draft["review_reason"]
+
+    if action == "cancel":
+        # Reading first means an outage is reported before anything is attempted.
+        if not any(v["id"] == payload["appointment_id"] for v in schedule.find(payload["patient_id"])):
+            return _result("expired", "That visit is no longer on the calendar.")
+        schedule.cancel(payload["appointment_id"])
+        return _result("done", "That visit is cancelled.")
+
+    slot = schedule.slot(f"{payload['doctor_id']}@{payload['start_at']}")
+    if slot is None or not schedule.is_free(slot):
+        return _result(
+            "slot_taken",
+            "I'm sorry, that time is no longer open.",
+            slots=_other_slots(schedule, payload["doctor_id"]),
+        )
+    # The slot may have moved inside the notice window since it was read back.
+    if slot.short_notice:
+        review_reason = review_reason or "short_notice"
+    if review_reason:
+        return _review_for_draft(store, line, action, payload, review_reason)
+
+    with store.transaction():
+        if action == "reschedule":
+            schedule.move(payload["appointment_id"], slot.doctor_id, slot.start_at)
+        else:
+            patient = store.find_patient(payload["first_name"], payload["last_name"], payload["dob"])
+            patient_id = (
+                patient["id"]
+                if patient
+                else store.add_patient(payload["first_name"], payload["last_name"], payload["dob"], payload["phone"])
+            )
+            schedule.book(patient_id, slot.doctor_id, slot.start_at, payload["reason"])
+    verb = "moved" if action == "reschedule" else "booked"
+    return _result("done", f"You're {verb} for {_when(slot.start_at)} with {slot.doctor_name}.")
+
+
+def confirm(store: ClinicStore, line: Line, args: ConfirmArgs) -> dict:
+    config = get_clinic(store.clinic_id)
+    draft = store.one("SELECT * FROM drafts WHERE id = ? AND line_id = ?", (args.draft_id, line.id))
+    expired = _result("expired", "I need to set that up again. Let me check the details once more.")
+    if draft is None:
+        return expired
+    payload = json.loads(draft["payload_json"])
+    if "result" in payload:  # confirmed twice: same answer, no second write
+        return payload["result"]
+    if draft["expires_at"] <= clock.stamp(clock.utcnow()):
+        return expired
+    if draft["batch_id"] and draft["batch_id"] == line.batch_id:
+        return _result("too_soon", "Please read the details back and wait for a yes before confirming.")
+    if draft["action"] != "book" and line.verified_patient_id != payload["patient_id"]:
+        return expired
+
+    schedule = schedule_for(store, config, line.visitor_id)
+    try:
+        result = _write_draft(store, line, config, schedule, draft)
+    except CalendarUnavailable:
+        return _unavailable()
+    except SlotTaken:
+        return _result("slot_taken", "I'm sorry, that time has just been taken.")
+    except AlreadyBooked:
+        return _result("already_booked", "There is already an upcoming visit with that doctor. I can reschedule it.")
+    except LookupError:
+        return expired
+    except WriteOutcomeUnknown:
+        result = _review_for_draft(store, line, draft["action"], payload, "outcome_unknown")
+
+    if result["status"] in ("done", "sent_for_review"):
+        store.execute(
+            "UPDATE drafts SET payload_json = ? WHERE id = ?",
+            (json.dumps({**payload, "result": result}), draft["id"]),
+        )
+    return result
+
+
+def get_patient_details(store: ClinicStore, line: Line, args: PatientDetailsArgs) -> dict:
+    # Until the security code ships (section 10, extra A) nothing is looked up.
+    return _result(
+        "code_required",
+        "I can only share that with a security code, and I can't check codes on this line yet.",
+    )
+
+
+def request_callback(store: ClinicStore, line: Line, args: CallbackArgs) -> dict:
+    urgent = emergency_message(args.reason, args.topic)
+    if urgent:
+        return _emergency(urgent)
+    first = _clean_name(args.first_name)
+    phone = normalize_us_phone(spoken_phone(args.phone))
+    if not first or not phone:
+        return _result("invalid", "I need your first name and a 10-digit phone number.")
+    reason_code = "calendar_offline" if calendar_is_offline(line.visitor_id, store.clinic_id) else "callback_requested"
+    payload = {"first_name": first, "reason": args.reason[:MAX_TEXT], "topic": args.topic[:60]}
+    _file_review(store, line, "callback", reason_code, payload, phone)
+    return _result("sent_for_review", "I've asked the front desk to call you back at the number you gave.")
+
+
+_STOP = {
+    "a", "an", "and", "the", "for", "of", "to", "is", "there", "clinic", "practice", "doctor", "dr", "me", "my",
+    "i", "need", "want", "someone", "who", "can", "see", "any", "all", "ages", "care", "visits", "visit", "up",
+    "with", "that", "do", "you", "have", "one", "find", "looking", "place",
+}
+_CHILD_WORDS = {"child", "children", "childrens", "kid", "kids", "pediatric", "pediatrics", "pediatrician", "baby"}
+
+
+def _need_score(config: ClinicConfig, need: str) -> int:
+    said = {w for w in words(need) if w not in _STOP}
+    score = 3 * len(doctors_for_reason(config, need))
+    about = set(words(f"{config.name} {config.summary}")) | {
+        w for d in config.doctors for w in words(d.specialty)
+    }
+    score += len(said & about - _STOP)
+    if said & _CHILD_WORDS and config.booking.patient_age.max <= 17:
+        score += 5
+    return score
+
+
+def suggest_clinic(store: ClinicStore, line: Line, args: SuggestClinicArgs) -> dict:
+    """Reads the public part of each config only."""
+    scored = [
+        (_need_score(config, args.need), config)
+        for config in load_clinics().values()
+        if config.id != line.clinic_id
+    ]
+    best = [c for score, c in sorted(scored, key=lambda item: -item[0]) if score > 0][:2]
+    if not best:
+        return _result("none", "I don't know of another clinic on this network for that.")
+    found = [{"name": c.name, "summary": c.summary} for c in best]
+    say = " Or ".join(f"{c['name']}: {c['summary']}." for c in found)
+    return _result("ok", f"{say} Would you like me to switch you?", clinics=found)
+
+
+def _match_clinic(requested: str) -> list:
+    said = [w for w in words(requested) if w not in {"the", "clinic", "practice", "to", "please"}]
+    if not said:
+        return []
+    clinics = load_clinics().values()
+    exact = [c for c in clinics if words(c.name) == words(requested) or c.id == requested.strip().lower()]
+    return exact or [c for c in clinics if set(said) <= set(words(c.name))]
+
+
+def switch_line(store: ClinicStore, line: Line, args: SwitchLineArgs) -> dict:
+    matches = _match_clinic(args.clinic_name)
+    if len(matches) != 1:
+        return _result("unknown_clinic", "I don't have a clinic by that name on this network. Which clinic did you mean?")
+    target = matches[0]
+    if target.id == line.clinic_id:
+        return _result("already_here", f"You're already talking to {target.name}.")
+    # Section 3: a switch is a hang-up and a new line, never a change of this one.
+    lines.end_line(line.id, outcome="switched")
+    line.status = "ended"
+    return _result("switching", f"One moment, connecting you to {target.name}.", to=target.id)
+
+
+TOOLS = {
+    "find_slots": (find_slots, "Look up open appointment times."),
+    "prepare_booking": (
+        prepare_booking,
+        "Check a booking and get the sentence to read back. Writes nothing.",
+    ),
+    "find_my_appointment": (find_my_appointment, "Find the caller's upcoming visit by name and date of birth."),
+    "prepare_change": (
+        prepare_change,
+        "Set up a reschedule or cancel after find_my_appointment. Writes nothing.",
+    ),
+    "confirm": (confirm, "Carry out a prepared draft, only after the caller said yes to the read-back."),
+    "get_patient_details": (get_patient_details, "Any patient detail other than an upcoming visit time."),
+    "request_callback": (
+        request_callback,
+        "Ask the front desk to call back: upset caller, wants a person, calendar down, or nothing else fits.",
+    ),
+    "suggest_clinic": (suggest_clinic, "Find another clinic on the network for a need this one doesn't cover."),
+    "switch_line": (switch_line, "Move the caller to another clinic, only after they agree."),
+}

@@ -4,18 +4,26 @@ Every endpoint needs its own slowapi decorator; see app/core/limiter.py.
 """
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.clinics.faults import set_calendar_offline
 from app.clinics.registry import get_clinic, load_clinics
+from app.clinics.store import PlatformStore
 from app.core.limiter import client_key, default_limit, limiter
 from app.lines import service
-from app.lines.visitor import issue_visitor_id
+from app.lines.stream import event_stream
+from app.lines.visitor import issue_visitor_id, read_visitor_id
 
 router = APIRouter(tags=["lines"])
 
 
 class OpenLineRequest(BaseModel):
     clinic_id: str = Field(max_length=40)
+
+
+class FaultRequest(BaseModel):
+    calendar_offline: bool
 
 
 @router.get("/clinics")
@@ -61,3 +69,30 @@ def end_line(line_id: str, request: Request):
     if not service.end_line(line_id, outcome="browser_hangup"):
         raise HTTPException(status_code=404, detail="No such line.")
     return {"ok": True}
+
+
+@router.get("/lines/{line_id}/events")
+@limiter.exempt
+def line_events(line_id: str, request: Request):
+    with PlatformStore() as platform:
+        if service.get_line(platform, line_id) is None:
+            raise HTTPException(status_code=404, detail="No such line.")
+    last = request.headers.get("last-event-id", "")
+    return StreamingResponse(
+        event_stream(line_id, request, int(last) if last.isdigit() else 0),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/clinics/{clinic_id}/faults")
+@limiter.limit("30/minute")
+def set_fault(clinic_id: str, body: FaultRequest, request: Request):
+    """The simulated outage switch: one visitor, one clinic."""
+    if get_clinic(clinic_id) is None:
+        raise HTTPException(status_code=404, detail="That clinic is not on this network.")
+    visitor_id = read_visitor_id(request)
+    if visitor_id is None:
+        raise HTTPException(status_code=400, detail="Missing visitor id. Reload the page.")
+    set_calendar_offline(visitor_id, clinic_id, body.calendar_offline)
+    return {"clinic_id": clinic_id, "calendar_offline": body.calendar_offline}
