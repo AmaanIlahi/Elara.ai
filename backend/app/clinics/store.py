@@ -95,7 +95,17 @@ CREATE TABLE IF NOT EXISTS call_metrics (
     turn_latency_average_ms REAL,
     turns INTEGER,
     seconds REAL,
-    cost REAL
+    cost REAL,
+    model_latency_p50_ms REAL,
+    model_latency_p95_ms REAL,
+    voice_latency_p50_ms REAL,
+    voice_latency_p95_ms REAL,
+    transcriber_latency_p50_ms REAL,
+    transcriber_latency_p95_ms REAL,
+    endpointing_latency_p50_ms REAL,
+    endpointing_latency_p95_ms REAL,
+    user_interruptions INTEGER,
+    assistant_interruptions INTEGER
 );
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -204,8 +214,30 @@ class ClinicStore(Database):
             )
 
 
+# Columns added after platform.db first shipped. CREATE TABLE IF NOT EXISTS leaves
+# an old table as it is, so they are added here. Existing rows read as null.
+_ADDED_METRICS = {
+    **{
+        f"{part}_latency_{p}_ms": "REAL"
+        for part in ("model", "voice", "transcriber", "endpointing")
+        for p in ("p50", "p95")
+    },
+    "user_interruptions": "INTEGER",
+    "assistant_interruptions": "INTEGER",
+}
+
+
 class PlatformStore(Database):
     """platform.db: lines, faults, metrics and events. No patient data."""
 
     def __init__(self):
         super().__init__(Path(settings.data_dir) / "platform.db", PLATFORM_SCHEMA)
+        if self._missing_metrics():
+            # Checked again under the write lock: another connection may add them first.
+            with self.transaction():
+                for column, kind in self._missing_metrics().items():
+                    self.execute(f"ALTER TABLE call_metrics ADD COLUMN {column} {kind}")
+
+    def _missing_metrics(self) -> dict:
+        present = {row["name"] for row in self.all("PRAGMA table_info(call_metrics)")}
+        return {column: kind for column, kind in _ADDED_METRICS.items() if column not in present}

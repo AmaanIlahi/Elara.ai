@@ -35,16 +35,40 @@ def _seconds(message: dict) -> Optional[float]:
         return None
 
 
+# Column prefix -> field in each turnLatencies entry.
+PARTS = {
+    "model": "modelLatency",
+    "voice": "voiceLatency",
+    "transcriber": "transcriberLatency",
+    "endpointing": "endpointingLatency",
+}
+
+
+def _count(value) -> Optional[int]:
+    number = _number(value)
+    return None if number is None else int(number)
+
+
 def extract_metrics(message: dict) -> dict:
     artifact = message.get("artifact")
     performance = artifact.get("performanceMetrics") if isinstance(artifact, dict) else None
     performance = performance if isinstance(performance, dict) else {}
     turns = performance.get("turnLatencies")
-    turns = turns if isinstance(turns, list) else []
-    latencies = [
-        value for value in (_number(t.get("turnLatency")) for t in turns if isinstance(t, dict)) if value is not None
-    ]
+    turns = [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+
+    def measured(field):
+        return [value for value in (_number(t.get(field)) for t in turns) if value is not None]
+
+    latencies = measured("turnLatency")
+    parts = {}
+    for name, field in PARTS.items():
+        values = measured(field)
+        parts[f"{name}_latency_p50_ms"] = _percentile(values, 0.5)
+        parts[f"{name}_latency_p95_ms"] = _percentile(values, 0.95)
     return {
+        **parts,
+        "user_interruptions": _count(performance.get("numUserInterrupted")),
+        "assistant_interruptions": _count(performance.get("numAssistantInterrupted")),
         "turn_latency_p50_ms": _percentile(latencies, 0.5),
         "turn_latency_p95_ms": _percentile(latencies, 0.95),
         "turn_latency_average_ms": _number(performance.get("turnLatencyAverage")),

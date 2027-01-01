@@ -182,10 +182,14 @@ The first index prevents two callers taking one slot. The second fixes a v1 bug 
 |---|---|
 | `lines` | id, clinic_id, status, vapi_call_id, visitor_id, verified_patient_id, failed_lookups, client_key, started_at, ended_at, outcome |
 | `faults` | visitor_id, clinic_id, kind, created_at |
-| `call_metrics` | line_id, turn latency numbers, seconds, cost |
+| `call_metrics` | line_id, turns, seconds, cost, p50 and p95 for the turn, model, voice, transcriber and endpointing latency, turn latency average, user and assistant interruption counts |
 | `events` | id, line_id, clinic_id, kind, tool, status, summary, ms, created_at |
 
 `line_id` is a `secrets.token_urlsafe(24)`. Slots are not stored: they are computed from the config minus booked appointments.
+
+**Outcome.** The first value wins, with one exception. The page calls `/lines/{id}/end` after every call, so `browser_hangup` is only a placeholder: VAPI's `endedReason` replaces it in either order. A report without a usable reason does not. `switched` is never replaced.
+
+Columns added after `platform.db` first existed are added when it is opened. Old rows keep their values and read null in the new ones. `scripts/last_calls.py` prints the last 5 lines with their outcome, length, cost, cost per minute and latencies.
 
 When a line ends, its drafts are deleted and `verified_patient_id` is cleared. Bookings and reviews stay.
 
@@ -374,7 +378,7 @@ Show a number only after measuring it, with the date, the commit and the sample 
 | Rule tests passed | pytest, offline |
 | Agent scenarios passed | `text_call.py --all --runs 3`, reported as passes out of runs |
 | Tool time, p50 and p95 | `events.ms` |
-| Reply time per turn, p50 and p95 | `artifact.performanceMetrics` in VAPI's end-of-call report. VAPI documents `turnLatencies` but not the fields inside it; the parser expects `turnLatency` and `turnLatencyAverage` and stores null otherwise. Confirm on the first real call |
+| Reply time per turn, p50 and p95 | `artifact.performanceMetrics` in VAPI's end-of-call report. VAPI documents `turnLatencies` but not the fields inside it; the parser expects `turnLatency` and `turnLatencyAverage` and stores null otherwise. Confirm on the first real call. The per-part fields (`modelLatency`, `voiceLatency`, `transcriberLatency`, `endpointingLatency`) and the interruption counts are named in the `@vapi-ai/web` types; also confirm them |
 | Call length | The report has no documented duration field, so `endedAt` minus `startedAt` |
 | Cost per minute | VAPI dashboard, or the end-of-call report if it carries cost |
 | Time to add a clinic | Stopwatch: from saving the JSON to the first booking |

@@ -87,10 +87,16 @@ def set_verified_patient(line: Line, patient_id: int) -> None:
         platform.execute("UPDATE lines SET verified_patient_id = ? WHERE id = ?", (patient_id, line.id))
 
 
-def end_line(line_id: str, outcome: Optional[str] = None) -> bool:
+# Placeholders that VAPI's endedReason replaces. The page ends every line itself,
+# often before the report arrives. "switched" and a real reason are kept.
+_REPLACEABLE = ("browser_hangup", "ended")
+
+
+def end_line(line_id: str, outcome: Optional[str] = None, reason: Optional[str] = None) -> bool:
     """Close a line: drop its drafts and verification. Bookings and reviews stay.
 
-    Safe to call twice. Returns False if there is no such line.
+    Safe to call twice. Returns False if there is no such line. The first outcome
+    wins, except that reason (VAPI's endedReason) also replaces a placeholder.
     """
     with PlatformStore() as platform:
         line = get_line(platform, line_id)
@@ -98,8 +104,10 @@ def end_line(line_id: str, outcome: Optional[str] = None) -> bool:
             return False
         platform.execute(
             "UPDATE lines SET status = 'ended', verified_patient_id = NULL, "
-            "ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, ?) WHERE id = ?",
-            (clock.stamp(clock.utcnow()), outcome, line_id),
+            "ended_at = COALESCE(ended_at, ?), outcome = CASE "
+            "WHEN ? IS NOT NULL AND (outcome IS NULL OR outcome IN (?, ?)) THEN ? "
+            "ELSE COALESCE(outcome, ?) END WHERE id = ?",
+            (clock.stamp(clock.utcnow()), reason, *_REPLACEABLE, reason, outcome, line_id),
         )
     with ClinicStore(line.clinic_id) as store:
         store.execute("DELETE FROM drafts WHERE line_id = ?", (line_id,))

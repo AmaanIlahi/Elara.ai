@@ -142,7 +142,8 @@ REPORT = {
 
 
 def test_metrics_from_a_report():
-    assert extract_metrics(REPORT) == {
+    numbers = extract_metrics(REPORT)
+    assert {k: v for k, v in numbers.items() if v is not None} == {
         "turn_latency_p50_ms": 900, "turn_latency_p95_ms": 1100, "turn_latency_average_ms": 900,
         "turns": 3, "seconds": 90.5, "cost": 0.1234,
     }

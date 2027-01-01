@@ -86,8 +86,9 @@ def _handle_end_of_call(message: dict, payload: dict) -> None:
         return
     # Only a short machine-readable reason is kept: no transcript, summary or audio.
     reason = message.get("endedReason")
-    outcome = reason if isinstance(reason, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", reason) else "ended"
-    if lines.end_line(line_id, outcome=outcome):
+    if not (isinstance(reason, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", reason)):
+        reason = None
+    if lines.end_line(line_id, outcome="ended", reason=reason):
         store_metrics(line_id, message)
 
 
