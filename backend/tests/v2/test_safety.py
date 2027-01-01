@@ -40,6 +40,23 @@ def test_reported_wordings_reach_the_tool_as_emergencies(open_call, text):
     assert result["status"] == "emergency" and "911" in result["say"]
 
 
+NOT_BREATHING_THROAT_CHEST_SPEECH = [
+    "baby isn't breathing", "the baby’s not breathing", "he ain't breathing", "she wasn't breathing",
+    "my son is barely breathing", "he doesn't seem to be breathing", "I can barely breathe",
+    "throat is closing up", "my throat's closing", "her throat feels like it's closing", "his throat closed up",
+    "the throat is starting to close, swelling of the throat", "tongue swelling up",
+    "my chest is killing me", "my chest's killing me", "chest is really hurting", "my chest really hurts",
+    "my chest is aching", "a chest ache",
+    "he can't speak suddenly", "suddenly he can't talk", "all of a sudden she couldn't speak",
+    "he can't talk all of a sudden", "she suddenly stopped talking", "I suddenly lost my vision",
+]
+
+
+@pytest.mark.parametrize("text", NOT_BREATHING_THROAT_CHEST_SPEECH)
+def test_breathing_throat_chest_and_speech_wordings(text):
+    assert "911" in emergency_message(text)
+
+
 MEDICAL = [
     # heart
     "I think I'm having a heart attack", "cardiac arrest", "my heart stopped", "chest pains since this morning",
@@ -106,6 +123,14 @@ def test_crisis_wordings(text):
         "I don't want to be here all day, I need a checkup",
         "a tight hamstring",
         "I need to catch up on my vaccines",
+        "the baby isn't sleeping",
+        "my throat is sore and a bit swollen",
+        "the clinic is closing soon",
+        "my feet are killing me",
+        "my chest of drawers is killing my back",
+        "I can't speak Spanish",
+        "I can't talk long, I'm at work",
+        "I suddenly can't make it on Tuesday",
     ],
 )
 def test_ordinary_complaints_are_not_emergencies(text):

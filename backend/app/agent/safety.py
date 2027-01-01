@@ -42,6 +42,8 @@ MEDICAL_PATTERNS = (
     rf"(?:pain|pains|pressure|tightness|heaviness|squeezing|crushing) (?:in|on|across) {_MY} chest",
     # "a heavy chest of drawers" is furniture.
     r"(?:tight|heavy|crushing|painful) (?:feeling in (?:my )?)?chest(?! of\b)",
+    rf"chests? (?:is |has been |been )?{_VERY}(?:killing me|hurts|hurting|aching|aches|in agony)",
+    r"chest ache",
     r"elephant (?:is )?(?:sitting )?on my chest",
     r"(?:pain|pains) (?:(?:going|shooting|radiating|spreading) )?down my left arm",
     # breathing
@@ -51,12 +53,16 @@ MEDICAL_PATTERNS = (
     rf"{_CANT} get (?:any |enough )?air",
     r"(?:trouble|difficulty|hard time|struggling|struggle) (?:with )?(?:breathing|to breathe|catching (?:my |his |her |their )?breath)",
     r"(?:hard|difficult) to breathe",
-    r"(?:not|stopped|stops) breathing",
+    r"(?:not|isnt|aint|arent|wasnt|stopped|stops|barely) (?:been )?breathing",
+    r"(?:isnt|is not|doesnt|does not) (?:seem|seems|appear) to be breathing",
+    r"(?:can |could )?(?:barely|hardly) breathe",
     r"short of breath",
     r"shortness of breath",
     r"gasping",
     r"choking",
-    rf"{_MY} (?:throat|tongue) (?:is |feels )?(?:closing|swelling|swollen shut)",
+    # "throat's" arrives as "throats". A merely swollen or sore throat is not matched.
+    rf"(?:throat|tongue)s? (?:is |feels |has |started |starting to )?(?:like (?:it is |its )?)?{_VERY}(?:closing|closed up|swelling|swelled up|swollen shut)",
+    r"(?:closing|swelling) (?:of (?:my|his|her|their|the) )?(?:throat|tongue)",
     rf"{_MY} lips (?:are |have )?(?:turning |turned |gone )?blue",
     r"turning blue",
     # stroke
@@ -65,7 +71,11 @@ MEDICAL_PATTERNS = (
     r"drooping (?:face|mouth)",
     r"slurred speech",
     r"slurring (?:my |his |her |their )?(?:words|speech)",
-    r"suddenly (?:cant|cannot|can not) (?:speak|talk|see)",
+    # "I can't speak Spanish" is not a stroke, so a sudden onset is required.
+    rf"(?:suddenly|all of a sudden) (?:(?:he|she|they|i|my [a-z]+) )?{_CANT} (?:speak|talk|see)",
+    rf"{_CANT} (?:speak|talk|see) (?:suddenly|all of a sudden)",
+    r"(?:suddenly|all of a sudden) (?:(?:he|she|they|i) )?(?:stopped (?:speaking|talking)|lost (?:my |his |her |their )?(?:speech|vision|sight))",
+    r"lost (?:my |his |her |their )?(?:speech|vision|sight) (?:suddenly|all of a sudden)",
     r"sudden (?:numbness|weakness|vision loss|loss of vision|confusion)",
     r"worst headache (?:of my life|ive ever had|i have ever had)",
     r"numb (?:on|down) one side",
