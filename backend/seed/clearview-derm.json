@@ -1,0 +1,76 @@
+{
+  "patients": [
+    {
+      "first_name": "Priyanka",
+      "last_name": "Shah",
+      "dob": "1993-01-27",
+      "phone": "2125550151",
+      "visited": true,
+      "appointments": [
+        {
+          "doctor_id": "nair",
+          "day_offset": -28,
+          "time_index": 0,
+          "reason": "acne"
+        }
+      ],
+      "last_visit_note": "Acne plan started."
+    },
+    {
+      "first_name": "Marcus",
+      "last_name": "Reed",
+      "dob": "1969-08-09",
+      "phone": "2125550152",
+      "visited": false,
+      "appointments": [
+        {
+          "doctor_id": "wilson",
+          "day_offset": 5,
+          "time_index": 0,
+          "reason": "rash"
+        }
+      ]
+    },
+    {
+      "first_name": "Helen",
+      "last_name": "Castro",
+      "dob": "1981-12-19",
+      "phone": "2125550153",
+      "visited": true,
+      "appointments": [
+        {
+          "doctor_id": "wilson",
+          "day_offset": -40,
+          "time_index": 1,
+          "reason": "scalp itch"
+        },
+        {
+          "doctor_id": "wilson",
+          "day_offset": 12,
+          "time_index": 1,
+          "reason": "scalp follow-up"
+        }
+      ],
+      "last_visit_note": "Medicated shampoo advised."
+    }
+  ],
+  "reviews": [
+    {
+      "kind": "booking",
+      "reason_code": "short_notice",
+      "day_offset": 3,
+      "time_index": 2,
+      "callback_phone": "2125550154",
+      "payload": {
+        "doctor_id": "nair",
+        "reason": "mole check",
+        "patient": {
+          "first_name": "Omar",
+          "last_name": "Haddad",
+          "dob": "1997-04-22",
+          "phone": "2125550154"
+        }
+      }
+    }
+  ]
+}

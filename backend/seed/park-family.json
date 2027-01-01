@@ -1,0 +1,69 @@
+{
+  "patients": [
+    {
+      "first_name": "Grace",
+      "last_name": "Kim",
+      "dob": "1985-02-11",
+      "phone": "7185550161",
+      "visited": true,
+      "appointments": [
+        {
+          "doctor_id": "greene",
+          "day_offset": -15,
+          "time_index": 2,
+          "reason": "cough"
+        }
+      ],
+      "last_visit_note": "Viral cough. Rest and fluids."
+    },
+    {
+      "first_name": "Samuel",
+      "last_name": "Ortiz",
+      "dob": "2001-09-30",
+      "phone": "7185550162",
+      "visited": false,
+      "appointments": [
+        {
+          "doctor_id": "okoye",
+          "day_offset": 4,
+          "time_index": 0,
+          "reason": "checkup"
+        }
+      ]
+    },
+    {
+      "first_name": "Nina",
+      "last_name": "Petrov",
+      "dob": "1958-05-05",
+      "phone": "7185550163",
+      "visited": true,
+      "appointments": [
+        {
+          "doctor_id": "okoye",
+          "day_offset": -30,
+          "time_index": 1,
+          "reason": "blood pressure"
+        },
+        {
+          "doctor_id": "okoye",
+          "day_offset": 14,
+          "time_index": 1,
+          "reason": "blood pressure follow-up"
+        }
+      ],
+      "last_visit_note": "Blood pressure recheck due."
+    }
+  ],
+  "reviews": [
+    {
+      "kind": "callback",
+      "reason_code": "callback_requested",
+      "callback_phone": "7185550164",
+      "payload": {
+        "first_name": "Leo",
+        "reason": "Question about a bill",
+        "topic": "billing"
+      }
+    }
+  ]
+}

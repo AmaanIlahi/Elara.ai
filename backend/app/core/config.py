@@ -9,6 +9,9 @@ class Settings(BaseSettings):
 
     api_v1_prefix: str = "/api/v1"
 
+    # v2 SQLite files and runtime clinic files. /data on Fly (a volume).
+    data_dir: str = "./data"
+
     llm_provider: str = "gemini"
     llm_enabled: bool = False
     gemini_api_key: Optional[str] = None

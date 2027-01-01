@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +16,15 @@ from app.routes.chat import router as chat_router
 from app.routes.practice import router as practice_router
 from app.routes.voice import router as voice_router
 from app.routes.appointments import router as appointments_router
+from app.clinics.maintenance import run_startup_maintenance
+from app.lines.routes import router as lines_router
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    run_startup_maintenance()
+    yield
+
 
 app = FastAPI(
     title=settings.app_name,
@@ -22,6 +33,7 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    lifespan=lifespan,
 )
 
 print(settings.startup_summary(), flush=True)
@@ -72,3 +84,4 @@ app.include_router(chat_router, prefix=settings.api_v1_prefix)
 app.include_router(practice_router, prefix=settings.api_v1_prefix)
 app.include_router(voice_router, prefix=settings.api_v1_prefix)
 app.include_router(appointments_router, prefix=settings.api_v1_prefix)
+app.include_router(lines_router, prefix=settings.api_v1_prefix)

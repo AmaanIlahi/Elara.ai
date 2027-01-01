@@ -1,0 +1,116 @@
+{
+  "id": "park-family",
+  "name": "Park Family Practice",
+  "summary": "Everyday family medicine for all ages",
+  "timezone": "America/New_York",
+  "address": "310 Example Road, Brooklyn, NY 11215",
+  "phone": "(718) 555-0133",
+  "greeting": "Thanks for calling Park Family Practice. How can I help?",
+  "hours": {
+    "mon": [
+      "09:00",
+      "18:00"
+    ],
+    "tue": [
+      "09:00",
+      "18:00"
+    ],
+    "wed": [
+      "09:00",
+      "18:00"
+    ],
+    "thu": [
+      "09:00",
+      "18:00"
+    ],
+    "fri": [
+      "09:00",
+      "15:00"
+    ]
+  },
+  "closed_dates": [
+    "2027-01-01",
+    "2027-01-18",
+    "2027-02-15",
+    "2027-05-31",
+    "2027-07-05",
+    "2027-09-06",
+    "2027-11-25",
+    "2027-12-24"
+  ],
+  "booking": {
+    "min_notice_hours": 2,
+    "max_days_ahead": 45,
+    "patient_age": {
+      "min": 0,
+      "max": 120
+    }
+  },
+  "review": {
+    "age_margin_years": 0,
+    "short_notice": true
+  },
+  "doctors": [
+    {
+      "id": "greene",
+      "name": "Dr. Alicia Greene",
+      "specialty": "Family Medicine",
+      "treats": [
+        "checkup",
+        "fever",
+        "cough",
+        "sore throat",
+        "headache"
+      ],
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "fri"
+      ],
+      "times": [
+        "09:00",
+        "10:00",
+        "11:00",
+        "14:00"
+      ],
+      "visit_minutes": 30,
+      "accepts_new_patients": true
+    },
+    {
+      "id": "okoye",
+      "name": "Dr. Daniel Okoye",
+      "specialty": "Family Medicine",
+      "treats": [
+        "checkup",
+        "blood pressure",
+        "diabetes",
+        "stomach ache",
+        "vaccines"
+      ],
+      "days": [
+        "tue",
+        "wed",
+        "thu"
+      ],
+      "times": [
+        "13:00",
+        "15:00",
+        "17:00"
+      ],
+      "visit_minutes": 30,
+      "accepts_new_patients": true
+    }
+  ],
+  "faq": [
+    {
+      "q": "parking",
+      "a": "Free parking behind the building."
+    },
+    {
+      "q": "what to bring",
+      "a": "Insurance card and a list of your medicines."
+    }
+  ],
+  "handoff": "Please call the front desk during opening hours."
+}

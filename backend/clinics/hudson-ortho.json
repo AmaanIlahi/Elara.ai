@@ -1,0 +1,132 @@
+{
+  "id": "hudson-ortho",
+  "name": "Hudson Orthopedics",
+  "summary": "Bone, joint, spine and sports injuries for adults",
+  "timezone": "America/New_York",
+  "address": "245 Park Avenue, New York, NY 10167",
+  "phone": "(212) 555-0188",
+  "greeting": "Thanks for calling Hudson Orthopedics. How can I help?",
+  "hours": {
+    "mon": [
+      "08:30",
+      "17:00"
+    ],
+    "tue": [
+      "08:30",
+      "17:00"
+    ],
+    "wed": [
+      "08:30",
+      "17:00"
+    ],
+    "thu": [
+      "08:30",
+      "17:00"
+    ],
+    "fri": [
+      "08:30",
+      "17:00"
+    ]
+  },
+  "closed_dates": [
+    "2027-01-01",
+    "2027-01-18",
+    "2027-02-15",
+    "2027-05-31",
+    "2027-07-05",
+    "2027-09-06",
+    "2027-11-25",
+    "2027-12-24"
+  ],
+  "booking": {
+    "min_notice_hours": 2,
+    "max_days_ahead": 45,
+    "patient_age": {
+      "min": 18,
+      "max": 120
+    }
+  },
+  "review": {
+    "age_margin_years": 1,
+    "short_notice": true
+  },
+  "doctors": [
+    {
+      "id": "chen",
+      "name": "Dr. Sarah Chen",
+      "specialty": "Orthopedics",
+      "treats": [
+        "knee",
+        "leg",
+        "ankle"
+      ],
+      "days": [
+        "mon",
+        "wed",
+        "fri"
+      ],
+      "times": [
+        "09:00",
+        "11:00",
+        "14:00"
+      ],
+      "visit_minutes": 30,
+      "accepts_new_patients": true
+    },
+    {
+      "id": "rivera",
+      "name": "Dr. Michael Rivera",
+      "specialty": "Spine Care",
+      "treats": [
+        "back",
+        "neck",
+        "spine"
+      ],
+      "days": [
+        "tue",
+        "thu"
+      ],
+      "times": [
+        "10:00",
+        "13:00",
+        "15:30"
+      ],
+      "visit_minutes": 30,
+      "accepts_new_patients": true
+    },
+    {
+      "id": "patel",
+      "name": "Dr. Emily Patel",
+      "specialty": "Sports Medicine",
+      "treats": [
+        "shoulder",
+        "arm",
+        "elbow",
+        "wrist"
+      ],
+      "days": [
+        "mon",
+        "tue",
+        "thu"
+      ],
+      "times": [
+        "08:30",
+        "12:00",
+        "16:00"
+      ],
+      "visit_minutes": 30,
+      "accepts_new_patients": true
+    }
+  ],
+  "faq": [
+    {
+      "q": "parking",
+      "a": "There is a paid garage in the building."
+    },
+    {
+      "q": "what to bring",
+      "a": "Photo ID, insurance card and any recent scans."
+    }
+  ],
+  "handoff": "Please call the front desk during opening hours."
+}

@@ -1,0 +1,76 @@
+{
+  "patients": [
+    {
+      "first_name": "Denise",
+      "last_name": "Walker",
+      "dob": "1975-06-14",
+      "phone": "2125550141",
+      "visited": true,
+      "appointments": [
+        {
+          "doctor_id": "rivera",
+          "day_offset": -20,
+          "time_index": 0,
+          "reason": "back pain"
+        }
+      ],
+      "last_visit_note": "Lower back strain. Stretching plan given."
+    },
+    {
+      "first_name": "Maria",
+      "last_name": "Lopez",
+      "dob": "1988-11-02",
+      "phone": "2125550142",
+      "visited": false,
+      "appointments": [
+        {
+          "doctor_id": "chen",
+          "day_offset": 1,
+          "time_index": 0,
+          "reason": "knee pain"
+        }
+      ]
+    },
+    {
+      "first_name": "John",
+      "last_name": "Smith",
+      "dob": "1990-03-04",
+      "phone": "2125550143",
+      "visited": true,
+      "appointments": [
+        {
+          "doctor_id": "patel",
+          "day_offset": -35,
+          "time_index": 1,
+          "reason": "shoulder pain"
+        },
+        {
+          "doctor_id": "patel",
+          "day_offset": 9,
+          "time_index": 1,
+          "reason": "shoulder follow-up"
+        }
+      ],
+      "last_visit_note": "Shoulder strain. Follow up in six weeks."
+    }
+  ],
+  "reviews": [
+    {
+      "kind": "booking",
+      "reason_code": "age_margin",
+      "day_offset": 6,
+      "time_index": 1,
+      "callback_phone": "2125550144",
+      "payload": {
+        "doctor_id": "chen",
+        "reason": "ankle sprain",
+        "patient": {
+          "first_name": "Tyler",
+          "last_name": "Brooks",
+          "dob_days_ago": 6400,
+          "phone": "2125550144"
+        }
+      }
+    }
+  ]
+}

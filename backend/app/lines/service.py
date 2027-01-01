@@ -1,0 +1,94 @@
+"""Opening, resolving and ending lines."""
+
+import hashlib
+import secrets
+from datetime import timedelta
+from typing import Optional
+
+from app.clinics import clock
+from app.clinics.brief import build_brief
+from app.clinics.config import ClinicConfig
+from app.clinics.maintenance import delete_old_platform_data, refresh_clinic
+from app.clinics.store import ClinicStore, PlatformStore
+from app.lines.models import Line
+
+DAILY_LINE_CAP = 60
+# Calls are capped at 180 s by the assistant. A line still open after this was
+# never closed properly, and no tool may run on it.
+MAX_LINE_AGE = timedelta(minutes=10)
+
+
+class LineCapReached(Exception):
+    pass
+
+
+def spoken_today(config: ClinicConfig) -> str:
+    today = clock.local_today(config.timezone)
+    return f"{today.strftime('%A')}, {today.strftime('%B')} {today.day}, {today.year}"
+
+
+def line_variables(config: ClinicConfig) -> dict:
+    """What fills the assistant's {{variables}}. Public config only."""
+    return {
+        "clinic_name": config.name,
+        "greeting": config.greeting,
+        "clinic_brief": build_brief(config),
+        "today": spoken_today(config),
+    }
+
+
+def open_line(config: ClinicConfig, visitor_id: str, client: str) -> Line:
+    with PlatformStore() as platform:
+        delete_old_platform_data(platform)
+        with platform.transaction():
+            # Counted in the database too, so a restart does not reset the daily cap.
+            day_ago = clock.stamp(clock.utcnow() - timedelta(hours=24))
+            used = platform.one("SELECT count(*) AS n FROM lines WHERE started_at >= ?", (day_ago,))["n"]
+            if used >= DAILY_LINE_CAP:
+                raise LineCapReached()
+            line = Line(
+                id=secrets.token_urlsafe(24),
+                clinic_id=config.id,
+                visitor_id=visitor_id,
+                started_at=clock.stamp(clock.utcnow()),
+            )
+            platform.execute(
+                "INSERT INTO lines (id, clinic_id, status, visitor_id, client_key, started_at) "
+                "VALUES (?, ?, 'active', ?, ?, ?)",
+                (line.id, line.clinic_id, visitor_id, hashlib.sha256(client.encode()).hexdigest()[:16], line.started_at),
+            )
+    with ClinicStore(config.id) as store:
+        refresh_clinic(store, config)
+    return line
+
+
+def get_line(platform: PlatformStore, line_id: str) -> Optional[Line]:
+    if not isinstance(line_id, str) or not line_id:
+        return None
+    row = platform.one("SELECT * FROM lines WHERE id = ?", (line_id,))
+    return Line.from_row(row) if row else None
+
+
+def is_live(line: Optional[Line]) -> bool:
+    if line is None or line.status != "active":
+        return False
+    return line.started_at >= clock.stamp(clock.utcnow() - MAX_LINE_AGE)
+
+
+def end_line(line_id: str, outcome: Optional[str] = None) -> bool:
+    """Close a line: drop its drafts and verification. Bookings and reviews stay.
+
+    Safe to call twice. Returns False if there is no such line.
+    """
+    with PlatformStore() as platform:
+        line = get_line(platform, line_id)
+        if line is None:
+            return False
+        platform.execute(
+            "UPDATE lines SET status = 'ended', verified_patient_id = NULL, "
+            "ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, ?) WHERE id = ?",
+            (clock.stamp(clock.utcnow()), outcome, line_id),
+        )
+    with ClinicStore(line.clinic_id) as store:
+        store.execute("DELETE FROM drafts WHERE line_id = ?", (line_id,))
+    return True
