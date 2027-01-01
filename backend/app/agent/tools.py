@@ -49,6 +49,9 @@ MAX_TEXT = 300
 # agent can act on, not an error. Unknown arguments are dropped.
 
 
+DOB_HELP = "Date of birth exactly as the caller said it, year included. Never change it."
+
+
 class Args(BaseModel):
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True)
 
@@ -64,7 +67,7 @@ class PrepareBookingArgs(Args):
     slot_id: str = Field("", description="slot_id from find_slots")
     first_name: str = Field("", description="Patient's first name")
     last_name: str = Field("", description="Patient's last name")
-    dob: str = Field("", description="Patient's date of birth")
+    dob: str = Field("", description=DOB_HELP)
     phone: str = Field("", description="Patient's 10-digit US phone number")
     reason: str = Field("", description="Reason for the visit")
 
@@ -72,7 +75,7 @@ class PrepareBookingArgs(Args):
 class IdentityArgs(Args):
     first_name: str = Field("", description="Patient's first name")
     last_name: str = Field("", description="Patient's last name")
-    dob: str = Field("", description="Patient's date of birth")
+    dob: str = Field("", description=DOB_HELP)
 
 
 class PrepareChangeArgs(Args):
@@ -561,7 +564,7 @@ def suggest_clinic(store: ClinicStore, line: Line, args: SuggestClinicArgs) -> d
         return _result("none", "I don't know of another clinic on this network for that.")
     found = [{"name": c.name, "summary": c.summary} for c in best]
     say = " Or ".join(f"{c['name']}: {c['summary']}." for c in found)
-    return _result("ok", f"{say} Would you like me to switch you?", clinics=found)
+    return _result("ok", f"{say} I can switch you there.", clinics=found)
 
 
 def _match_clinic(requested: str) -> list:
@@ -590,19 +593,28 @@ TOOLS = {
     "find_slots": (find_slots, "Look up open appointment times."),
     "prepare_booking": (
         prepare_booking,
-        "Check a booking and get the sentence to read back. Writes nothing.",
+        "Call as soon as a time is chosen and you have name, date of birth and phone. Returns the sentence to read back. Writes nothing.",
     ),
-    "find_my_appointment": (find_my_appointment, "Find the caller's upcoming visit by name and date of birth."),
+    "find_my_appointment": (
+        find_my_appointment,
+        "Find the caller's own upcoming visit by name and date of birth. Use this first when they ask what you have on file.",
+    ),
     "prepare_change": (
         prepare_change,
         "Set up a reschedule or cancel after find_my_appointment. Writes nothing.",
     ),
     "confirm": (confirm, "Carry out a prepared draft, only after the caller said yes to the read-back."),
-    "get_patient_details": (get_patient_details, "Any patient detail other than an upcoming visit time."),
+    "get_patient_details": (
+        get_patient_details,
+        "Records beyond the upcoming visit, such as past visits or notes. Not for visit times.",
+    ),
     "request_callback": (
         request_callback,
         "Ask the front desk to call back: upset caller, wants a person, calendar down, or nothing else fits.",
     ),
-    "suggest_clinic": (suggest_clinic, "Find another clinic on the network for a need this one doesn't cover."),
+    "suggest_clinic": (
+        suggest_clinic,
+        "Find another clinic, only for a need missing from what this clinic treats. Call it without asking the caller first.",
+    ),
     "switch_line": (switch_line, "Move the caller to another clinic, only after they agree."),
 }

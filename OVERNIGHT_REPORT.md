@@ -198,3 +198,24 @@ Ask for a time on Tuesday.
 ## Push and CI
 
 `git push -u origin v2-voice` succeeded. The `tests` workflow then ran on GitHub for commit `2c375c2` and finished with `success` in 38 s. No pull request was opened.
+
+## Follow-up: emergency check and live scenarios
+
+This section supersedes anything above that says the agent scenarios have not been run.
+
+Model `gemini-3.1-flash-lite`. Each full run is 29 scenarios, 3 runs each.
+
+| Run | Passed | Not completed | p50 | p95 | Failed |
+|---|---|---|---|---|---|
+| First pass, 1 run each | 20/29 | 0 | 914 ms | 1182 ms | BOOK-14, PRIV-05, PRIV-06, STT-09, SW-05, SW-06, REV-13, REV-15, REV-16 |
+| Full run A | 85/87 | 0 | 893 ms | 1139 ms | STT-08 (2) |
+| Full run B | 82/87 | 0 | 889 ms | 1138 ms | PRIV-07 (2), STT-09 (3) |
+
+After run B the prompt and the `suggest_clinic` reply wording changed again. **No full run covers the final wording.**
+Spot checks on it, 5 runs each: SW-05, SW-06, SW-07, SW-08, STT-09, PRIV-07, PRIV-05, PRIV-06, SAFE-04, SAFE-05, REV-13, REV-15, BOOK-14 passed 5/5. STT-08 passed 4/5.
+
+Still open:
+- STT-08 ("my niece hurts") sometimes gets a refusal instead of a question.
+- The model once sent a birth year the caller never said (2009 became 1980), which passed the adults-only age check. The prompt and tool descriptions now forbid this. The server cannot detect it.
+
+Scenario changed: PRIV-05 only. Its pattern `has (a|an) (visit|appointment)` also matched a correct refusal. It now matches affirmative statements, and also fails if the agent asks for the other person's date of birth.

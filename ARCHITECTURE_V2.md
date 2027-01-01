@@ -2,7 +2,7 @@
 
 Elara v2 is a browser voice agent that answers for several clinics. Each clinic is one JSON file plus one SQLite file. Adding a clinic means adding a JSON file: no code change and no new VAPI assistant.
 
-Status: design, updated 2026-12-31, against `main` @ `2f5eccd`. All patients are synthetic. Clinic and doctor names are fictional.
+Status: design, against `main` @ `2f5eccd`, corrected after milestones 1 to 3 were built on `v2-voice`. All patients are synthetic. Clinic and doctor names are fictional.
 
 ## 1. What the demo has to prove
 
@@ -64,8 +64,8 @@ Browser (Next.js on Vercel)
 1. **No tool takes a clinic argument for data access.** The clinic comes from the line. `switch_line` takes a clinic name, and all it can do is ask for a new line.
 2. **One line opens one clinic file.** Tools receive a `ClinicStore` that is already open. They never build a path.
 3. **Switching clinics starts a new call.** If the same call continued, the model would still hold what the caller told Clinic 1 and could repeat it at Clinic 2. A new call has an empty context. This is why switching is a hang-up and a redial, not a prompt change.
-4. **Nothing is written without a read-back.** `prepare_*` returns the text to read out and a `draft_id`. `confirm` writes. The server rejects a `confirm` that arrives in the same webhook batch as its `prepare_*`.
-5. **No match and wrong details get the same answer.** The agent never says "the date of birth is wrong", because that confirms the patient exists.
+4. **Nothing is written without a read-back.** `prepare_*` returns the text to read out and a `draft_id`. `confirm` writes. The server rejects a `confirm` that arrives in the same webhook batch as its `prepare_*`. That is all it can check: a model could still call `confirm` in its next tool round without saying anything. The prompt forbids it, and the scenario suite fails any run with no caller turn between the two.
+5. **No match and wrong details get the same answer.** The agent never says "the date of birth is wrong", because that confirms the patient exists. One deliberate exception: `prepare_booking` answers `already_booked` when the name and date of birth match a patient who already has a visit with that doctor, which tells the caller that person is a patient. It is limited as section 4 describes.
 6. **The agent only confirms what a tool returned.**
 7. **The agent cannot approve anything.** No tool approves a review. Only the staff inbox does.
 8. **A pending review is not a booking.** The agent says "the front desk will review this and call you back at the number you gave". It never says "you're booked", and never promises a text or email, because we send neither.
@@ -84,6 +84,7 @@ Browser (Next.js on Vercel)
 - 3 wrong codes lock that patient's details for 15 minutes. The count is stored, so hanging up does not reset it.
 - Until the code ships (section 10), `get_patient_details` always returns `code_required`. The core build is safe without it.
 - 5 failed name and date of birth lookups on one line disable lookups for that line.
+- `already_booked` confirms a patient exists, so each one counts toward those 5. A line that has reached 5 takes no new booking from anyone, so the refusal reveals nothing.
 
 **What the panel can and cannot say.** Clinic 2 never learns that a caller is known at Clinic 1. Its code opens one file and finds nothing. So the panel says `searched clearview-derm only: no match`. It must not say "belongs to another clinic", because knowing that would mean the isolation is broken.
 
@@ -146,7 +147,9 @@ Validation is Pydantic with `extra="forbid"`. Reject the file, with a readable r
 - `treats` is empty
 - any text field is over 300 characters, or the finished clinic brief is over 2,000
 
-A bad file is skipped and logged. It never takes the other clinics down.
+A bad file is skipped and logged. It never takes the other clinics down. `{%`, `%}` and `}}` are rejected along with `{{`.
+
+A doctor with `accepts_new_patients: false` is not offered by phone to anyone, and the caller is left to the front desk. Offering such a doctor to existing patients only would reveal who is a patient.
 
 Config text reaches the prompt, so treat it as untrusted: length limits, no template braces (`{{`), and tools that enforce the rules whatever the prompt says.
 
@@ -177,7 +180,7 @@ The first index prevents two callers taking one slot. The second fixes a v1 bug 
 | Table | Columns |
 |---|---|
 | `lines` | id, clinic_id, status, vapi_call_id, visitor_id, verified_patient_id, failed_lookups, client_key, started_at, ended_at, outcome |
-| `faults` | visitor_id, clinic_id, kind |
+| `faults` | visitor_id, clinic_id, kind, created_at |
 | `call_metrics` | line_id, turn latency numbers, seconds, cost |
 | `events` | id, line_id, clinic_id, kind, tool, status, summary, ms, created_at |
 
@@ -196,15 +199,16 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 | `find_slots` | reason, day?, part_of_day?, doctor? | `ok` (max 3 slots), `review_only`, `none`, `not_treated_here`, `calendar_unavailable`, `emergency` |
 | `prepare_booking` | slot_id, first_name, last_name, dob, phone, reason | `read_back` + draft_id (with `needs_review` true or false), `slot_taken`, `invalid`, `age_not_accepted`, `already_booked`, `calendar_unavailable`, `emergency` |
 | `find_my_appointment` | first_name, last_name, dob | `ok`, `no_match`, `locked`, `calendar_unavailable` |
-| `prepare_change` | action (`reschedule` or `cancel`), slot_id? | `read_back` + draft_id, `not_verified`, `slot_taken`, `calendar_unavailable` |
-| `confirm` | draft_id | `done`, `sent_for_review`, `expired`, `too_soon`, `slot_taken`, `calendar_unavailable` |
+| `prepare_change` | action (`reschedule` or `cancel`), slot_id?, doctor? | `read_back` + draft_id, `not_verified`, `slot_taken`, `which_visit`, `invalid`, `calendar_unavailable` |
+| `confirm` | draft_id | `done`, `sent_for_review`, `expired`, `too_soon`, `slot_taken`, `already_booked`, `calendar_unavailable` |
 | `get_patient_details` | first_name, last_name, dob, code? | `code_required`, `no_match`, `ok` (after extra A) |
 | `request_callback` | first_name, phone, reason, topic | `sent_for_review`, `invalid`, `emergency` |
 | `suggest_clinic` | need | `ok` (public name and summary only), `none` |
 | `switch_line` | clinic_name | `switching`, `unknown_clinic`, `already_here` |
 
-- `prepare_change` needs a successful `find_my_appointment` on the same line.
-- `find_slots` and `prepare_booking` scan `reason` for emergency phrases (chest pain, can't breathe, stroke signs, heavy bleeding, suicidal thoughts). On a hit they return `emergency` with 911 or 988 wording and book nothing. v1 answers "chest pain" with the office phone number.
+- `prepare_change` needs a successful `find_my_appointment` on the same line. With two upcoming visits, `doctor` says which one; without it the answer is `which_visit`.
+- `confirm` can answer `already_booked` when two drafts for the same patient and doctor were prepared before either was confirmed.
+- `find_slots` and `prepare_booking` scan `reason` for emergency wording (chest pain or pressure, breathing trouble, stroke signs, heavy bleeding, self-harm), and so does `request_callback`. The patterns are in `agent/safety.py`; they match whole words and leave ordinary complaints alone. A list can't cover every wording, so the prompt also tells the agent to say 911 or 988 itself. On a hit they return `emergency` with 911 or 988 wording and book nothing. v1 answers "chest pain" with the office phone number.
 - `suggest_clinic` reads the public part of each config. It never opens a clinic database.
 - A reschedule moves the row in one transaction, so a failure keeps the old visit.
 - Dates of birth arrive as spoken words. v1's `normalize_dob` handles "March 4th 1990" but returns nothing for "march fourth nineteen ninety" or "3 4 90". Extend it.
@@ -234,7 +238,7 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 
 **Webhook parsing.** VAPI documents each tool call as `{"id", "type", "function": {"name", "arguments"}}`, where `arguments` can be an object or a JSON string. v1 reads `tool_call["name"]` and `tool_call["parameters"]`, which finds nothing in that shape and still returns 200. The v2 parser accepts both shapes and returns an error result for an unknown tool.
 
-**Finding the line.** Read `line_id` from `call.assistantOverrides.metadata`, then `call.metadata`. If it is missing, unknown or ended, every tool returns `line_closed`. Confirm the location against the first real payload.
+**Finding the line.** Read `line_id` from `call.assistantOverrides.metadata`, then `call.metadata`. If it is missing, unknown or ended, every tool returns `line_closed`. **This location is unconfirmed:** VAPI's documented tool-call examples show no metadata or `assistantOverrides` at all. Check it against the first real payload (the server logs the key names once).
 
 **Public key.** In the VAPI dashboard, limit the public key to this assistant and to the site's origins, and turn transient assistants off. Someone determined can still spend credit with it, so keep auto-reload off: the prepaid balance is the hard cap. A signed JWT per call is the next step.
 
@@ -362,7 +366,8 @@ Show a number only after measuring it, with the date, the commit and the sample 
 | Rule tests passed | pytest, offline |
 | Agent scenarios passed | `text_call.py --all --runs 3`, reported as passes out of runs |
 | Tool time, p50 and p95 | `events.ms` |
-| Reply time per turn, p50 and p95 | `artifact.performanceMetrics` in VAPI's end-of-call report. Confirm it is present on the first real call |
+| Reply time per turn, p50 and p95 | `artifact.performanceMetrics` in VAPI's end-of-call report. VAPI documents `turnLatencies` but not the fields inside it; the parser expects `turnLatency` and `turnLatencyAverage` and stores null otherwise. Confirm on the first real call |
+| Call length | The report has no documented duration field, so `endedAt` minus `startedAt` |
 | Cost per minute | VAPI dashboard, or the end-of-call report if it carries cost |
 | Time to add a clinic | Stopwatch: from saving the JSON to the first booking |
 

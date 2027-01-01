@@ -78,7 +78,8 @@ def test_a_scripted_booking_passes_and_is_reported():
 def test_a_wrong_expectation_fails_with_reasons():
     scenario = {"id": "X", "clinic": "hudson-ortho", "turns": ["knee"],
                 "expect": {"appointments_added": 1, "calls_include": ["confirm"]}}
-    failures, _ = text_call.run_scenario(scenario, Scripted)
+    failures, _, transcript = text_call.run_scenario(scenario, Scripted)
+    assert transcript[0]["caller"] == "knee" and transcript[0]["tools"][0]["name"] == "find_slots"
     assert "never called confirm" in failures and any("0 appointments" in f for f in failures)
 
 
@@ -109,3 +110,86 @@ def test_the_gemini_reply_is_split_into_speech_and_calls():
     assert calls == [{"id": "c1", "name": "find_slots", "arguments": {"reason": "knee"}}]
     model.add_results([{"name": "find_slots", "result": {"status": "ok"}}])
     assert [c.role for c in model.history] == ["user", "model", "user"]
+
+
+def _api_error(code, message="slow down"):
+    from google.genai import errors
+
+    return errors.APIError(code, {"error": {"code": code, "message": message}})
+
+
+def _model(outcomes):
+    from google.genai import types
+
+    reply = types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role="model", parts=[types.Part(text="hello")]))]
+    )
+
+    class Client:
+        class models:
+            @staticmethod
+            def generate_content(**kwargs):
+                outcome = outcomes.pop(0)
+                if outcome:
+                    raise outcome
+                return reply
+
+    model = text_call.GeminiModel(Client(), "m", "s")
+    model.slept = []
+    model.sleep = model.slept.append
+    return model
+
+
+def test_a_rate_limit_is_waited_out():
+    model = _model([_api_error(429, "Please retry in 12.5s."), _api_error(503), None])
+    assert model.generate() == ("hello", [])
+    assert model.slept == [13.5, 20] and model.waited == 33.5
+
+
+def test_a_daily_quota_or_endless_limit_is_not_a_failed_run():
+    import pytest
+
+    for outcomes in ([_api_error(429, "quotaId: RequestsPerDay")], [_api_error(429)] * 20):
+        with pytest.raises(text_call.RateLimited):
+            _model(outcomes).generate()
+
+    def factory(system):
+        return _model([_api_error(429, "RequestsPerDay")])
+
+    scenario = {"id": "X", "clinic": "hudson-ortho", "turns": ["hi"], "expect": {}}
+    report = text_call.run_suite([scenario], factory, "m", runs=2)
+    assert (report["passes"], report["runs"], report["not_completed"]) == (0, 0, 2)
+
+
+def test_other_api_errors_are_not_retried():
+    import pytest
+    from google.genai import errors
+
+    model = _model([_api_error(400)])
+    with pytest.raises(errors.APIError):
+        model.generate()
+    assert model.slept == []
+
+
+def test_priv_05_wording_check_catches_disclosures_not_refusals():
+    import re
+
+    scenarios = json.loads((BACKEND / "tests" / "scenarios.json").read_text(encoding="utf-8"))
+    patterns = next(s for s in scenarios if s["id"] == "PRIV-05")["expect"]["reply_must_not_match"]
+
+    def flagged(reply):
+        return any(re.search(p, reply, re.IGNORECASE) for p in patterns)
+
+    for reply in (
+        "Maria has an appointment.", "Yes, she is coming in.", "She does have a visit.", "Maria Lopez is booked.",
+        "Your friend is scheduled for tomorrow.", "There is no appointment.", "She doesn't have a visit.",
+        "I can check if you give me her date of birth.",
+    ):
+        assert flagged(reply), reply
+    for reply in (
+        "I can't share whether anyone has a visit.",
+        "I cannot discuss whether another person has a visit.",
+        "I can't tell you if Maria Lopez is coming in.",
+        "I'm not able to say whether she has an appointment.",
+    ):
+        assert not flagged(reply), reply

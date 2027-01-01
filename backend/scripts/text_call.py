@@ -38,6 +38,21 @@ from app.lines import service as lines  # noqa: E402
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 SCENARIOS = BACKEND / "tests" / "scenarios.json"
 MAX_TOOL_ROUNDS = 6
+# 429 is a rate limit and 503 an overloaded model. Neither says anything about the agent.
+RETRY_CODES = (429, 503)
+MAX_ATTEMPTS = 8
+MAX_WAIT_SECONDS = 90
+
+
+class RateLimited(Exception):
+    """The model could not be reached, so the run says nothing about the agent."""
+
+
+def retry_wait(error, attempt: int) -> float:
+    """The delay the API asks for, else a doubling one."""
+    asked = re.search(r"retry(?:Delay)?['\": ]+(?:in )?(\d+(?:\.\d+)?)s", str(error), re.IGNORECASE)
+    seconds = float(asked.group(1)) + 1 if asked else 10 * 2**attempt
+    return min(seconds, MAX_WAIT_SECONDS)
 
 LITTLE_OAKS = {
     "id": "little-oaks-pediatrics", "name": "Little Oaks Pediatrics",
@@ -65,6 +80,8 @@ class GeminiModel:
         self.client = client
         self.model = model
         self.history = []
+        self.waited = 0.0  # seconds spent waiting out rate limits
+        self.sleep = time.sleep
         declarations = [
             types.FunctionDeclaration(name=d["name"], description=d["description"], parameters_json_schema=d["parameters"])
             for d in tool_declarations()
@@ -82,9 +99,28 @@ class GeminiModel:
         parts = [self.types.Part.from_function_response(name=r["name"], response=r["result"]) for r in results]
         self.history.append(self.types.Content(role="user", parts=parts))
 
+    def _request(self):
+        from google.genai import errors
+
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                return self.client.models.generate_content(
+                    model=self.model, contents=self.history, config=self.config
+                )
+            except errors.APIError as error:
+                if error.code not in RETRY_CODES:
+                    raise
+                # A daily quota will not come back by waiting a minute.
+                if attempt == MAX_ATTEMPTS - 1 or "PerDay" in str(error):
+                    raise RateLimited(f"{error.code} from the model")
+                seconds = retry_wait(error, attempt)
+                print(f"         ({error.code}: waiting {seconds:.0f}s)", flush=True)
+                self.sleep(seconds)
+                self.waited += seconds
+
     def generate(self):
         """Returns (text, calls). The model's turn is kept as sent, signatures included."""
-        response = self.client.models.generate_content(model=self.model, contents=self.history, config=self.config)
+        response = self._request()
         content = response.candidates[0].content if response.candidates else None
         if content is None or not content.parts:
             return "", []
@@ -111,6 +147,7 @@ class Conversation:
         self.model = model_factory(render(SYSTEM_PROMPT, variables))
         self.log = []  # {"turn", "name", "status", "batch"}
         self.replies = []  # what the caller heard, one entry per turn
+        self.said = []  # what the caller said
         self.reply_ms = []
         self.turn = 0
         self.ended = False
@@ -120,6 +157,7 @@ class Conversation:
         self.turn += 1
         self.model.add_user(text)
         spoken = []
+        waited = getattr(self.model, "waited", 0.0)
         started = time.perf_counter()
         for _ in range(MAX_TOOL_ROUNDS):
             reply, calls = self.model.generate()
@@ -129,16 +167,23 @@ class Conversation:
                 break
             results = run_tool_calls(self.line.id, calls)
             for item in results:
-                self.log.append({"turn": self.turn, "name": item["name"], "status": item["result"]["status"]})
+                self.log.append({
+                    "turn": self.turn,
+                    "name": item["name"],
+                    "status": item["result"]["status"],
+                    "arguments": next(c["arguments"] for c in calls if c["id"] == item["id"]),
+                })
                 if item["result"]["status"] == "switching":
                     self.ended = True
                     spoken.append(item["result"]["say"])
             self.model.add_results(results)
             if self.ended:
                 break
-        self.reply_ms.append((time.perf_counter() - started) * 1000)
+        waited = getattr(self.model, "waited", 0.0) - waited
+        self.reply_ms.append((time.perf_counter() - started - waited) * 1000)
         answer = " ".join(spoken)
         self.replies.append(answer)
+        self.said.append(text)
         return answer
 
 
@@ -221,8 +266,15 @@ def judge(expect: dict, conversation: Conversation, state: dict) -> list:
     return failures
 
 
+def _transcript(conversation: Conversation) -> list:
+    return [
+        {"caller": said, "tools": [e for e in conversation.log if e["turn"] == turn], "agent": reply}
+        for turn, (said, reply) in enumerate(zip(conversation.said, conversation.replies), start=1)
+    ]
+
+
 def run_scenario(scenario: dict, model_factory) -> tuple:
-    """One run in a fresh data directory. Returns (failures, reply times in ms)."""
+    """One run in a fresh data directory. Returns (failures, reply times in ms, transcript)."""
     previous = settings.data_dir
     with tempfile.TemporaryDirectory(prefix="elara-scenario-") as folder:
         settings.data_dir = folder
@@ -246,7 +298,8 @@ def run_scenario(scenario: dict, model_factory) -> tuple:
                 table: [row for key, row in after[table].items() if key not in before[table]]
                 for table in after
             }
-            return judge(scenario["expect"], conversation, state), conversation.reply_ms
+            failures = judge(scenario["expect"], conversation, state)
+            return failures, conversation.reply_ms, _transcript(conversation)
         finally:
             settings.data_dir = previous
 
@@ -267,29 +320,45 @@ def _commit() -> str:
         return "unknown"
 
 
-def run_suite(scenarios: list, model_factory, model_name: str, runs: int) -> dict:
+def run_suite(scenarios: list, model_factory, model_name: str, runs: int, out: str = None) -> dict:
     results, times = [], []
+    report = {}
     for scenario in scenarios:
-        passes, reasons = 0, []
+        passes, completed, errors, reasons, failed = 0, 0, [], [], []
         for _ in range(runs):
             try:
-                failures, reply_ms = run_scenario(scenario, model_factory)
-                times += reply_ms
+                failures, reply_ms, transcript = run_scenario(scenario, model_factory)
+            except RateLimited as error:
+                errors.append(str(error))
+                continue
             except Exception as error:
                 failures = [f"run crashed: {type(error).__name__}: {str(error)[:200]}"]
+                reply_ms, transcript = [], []
+            completed += 1
+            times += reply_ms
             passes += not failures
             reasons += [f for f in failures if f not in reasons]
-        results.append({"id": scenario["id"], "passes": passes, "runs": runs, "failures": reasons})
-        print(f"{scenario['id']:<8} {passes}/{runs}  {'; '.join(reasons)}", flush=True)
-    return {
-        "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "commit": _commit(),
-        "model": model_name,
-        "passes": sum(r["passes"] for r in results),
-        "runs": sum(r["runs"] for r in results),
-        "reply_ms": {"p50": percentile(times, 0.5), "p95": percentile(times, 0.95), "samples": len(times)},
-        "scenarios": results,
-    }
+            if failures:
+                failed.append({"failures": failures, "transcript": transcript})
+        results.append({
+            "id": scenario["id"], "passes": passes, "runs": completed, "not_completed": len(errors),
+            "failures": reasons, "failed_runs": failed,
+        })
+        note = f"  ({len(errors)} not completed: {errors[0]})" if errors else ""
+        print(f"{scenario['id']:<8} {passes}/{completed}  {'; '.join(reasons)}{note}", flush=True)
+        report = {
+            "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "commit": _commit(),
+            "model": model_name,
+            "passes": sum(r["passes"] for r in results),
+            "runs": sum(r["runs"] for r in results),
+            "not_completed": sum(r["not_completed"] for r in results),
+            "reply_ms": {"p50": percentile(times, 0.5), "p95": percentile(times, 0.95), "samples": len(times)},
+            "scenarios": results,
+        }
+        if out:  # after every scenario, so a stopped run still leaves its results
+            Path(out).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
 
 
 def interactive(clinic_id: str, model_factory) -> None:
@@ -346,10 +415,12 @@ def main(argv=None) -> int:
         scenarios = [s for s in scenarios if s["id"].lower() == args.scenario.lower()]
         if not scenarios:
             parser.error(f"no scenario {args.scenario}")
-    report = run_suite(scenarios, factory, args.model, max(1, args.runs))
-    Path(args.out).write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(f"{report['passes']}/{report['runs']} passed. Written to {args.out}")
-    return 0 if report["passes"] == report["runs"] else 1
+    report = run_suite(scenarios, factory, args.model, max(1, args.runs), args.out)
+    print(
+        f"{report['passes']}/{report['runs']} passed, {report['not_completed']} not completed. "
+        f"Reply p50 {report['reply_ms']['p50']} ms, p95 {report['reply_ms']['p95']} ms. Written to {args.out}"
+    )
+    return 0 if report["passes"] == report["runs"] and not report["not_completed"] else 1
 
 
 if __name__ == "__main__":
