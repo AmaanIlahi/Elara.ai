@@ -192,8 +192,8 @@ export class LineController {
       this.voice = voice;
       this.listen(voice, generation);
       const call = await voice.start(this.deps.assistantId, {
-        metadata: { line_id: line.line_id },
-        variableValues: line.variables,
+        // The restricted public key allows no other override.
+        variableValues: { ...line.variables, line_id: line.line_id },
       });
       if (stale()) return void voice.stop();
       // The SDK reports a failure with an error event and a null result.

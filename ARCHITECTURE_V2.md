@@ -41,7 +41,7 @@ This list is our reading of public job posts, not something a company told us. P
 ```
 Browser (Next.js on Vercel)
   |  1. POST /lines {clinic_id}  -> line_id + call variables
-  |  2. vapi.start(assistantId, {metadata: {line_id}, variableValues})
+  |  2. vapi.start(assistantId, {variableValues: {...variables, line_id}})
   |  5. GET /lines/{line_id}/events (SSE) -> side panel, line switching
   |
   +--audio--> VAPI (speech to text, model, text to speech)
@@ -238,7 +238,7 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 
 **Webhook parsing.** VAPI documents each tool call as `{"id", "type", "function": {"name", "arguments"}}`, where `arguments` can be an object or a JSON string. v1 reads `tool_call["name"]` and `tool_call["parameters"]`, which finds nothing in that shape and still returns 200. The v2 parser accepts both shapes and returns an error result for an unknown tool.
 
-**Finding the line.** Read `line_id` from `call.assistantOverrides.metadata`, then `call.metadata`. If it is missing, unknown or ended, every tool returns `line_closed`. **This location is unconfirmed:** VAPI's documented tool-call examples show no metadata or `assistantOverrides` at all. Check it against the first real payload (the server logs the key names once).
+**Finding the line.** The browser sends `line_id` inside `variableValues`, because the restricted public key allows no other assistant override (VAPI answers 403). The prompt and first message never use it. Read it from the first of these that has it: `call.assistantOverrides.variableValues`, `call.artifact.variableValues`, `message.artifact.variableValues`, `call.assistantOverrides.metadata`, `call.metadata`. If it is missing, unknown or ended, every tool returns `line_closed`. **This location is unconfirmed:** VAPI's documented tool-call examples show no metadata, `variableValues` or `assistantOverrides` at all. Check it against the first real payload (the server logs the key names once).
 
 **Public key.** In the VAPI dashboard, limit the public key to this assistant and to the site's origins, and turn transient assistants off. Someone determined can still spend credit with it, so keep auto-reload off: the prepaid balance is the hard cap. A signed JWT per call is the next step.
 

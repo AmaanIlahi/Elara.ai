@@ -5,7 +5,9 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from app.agent.prompt import FIRST_MESSAGE, SYSTEM_PROMPT
 from app.agent.tools import TOOLS, FindSlotsArgs
+from app.agent.webhook import find_line_id
 from app.clinics.store import PlatformStore
 from app.core.config import settings
 from app.core.limiter import limiter
@@ -80,6 +82,36 @@ def test_hook_02_v1_shape_and_call_metadata(client):
         }
     }
     assert _results(client.post(URL, json=body, headers=SECRET))[0]["result"]["status"] == "ok"
+
+
+def _message_with(place, line_id):
+    values = {"line_id": line_id}
+    return {
+        "call.assistantOverrides.variableValues": {"call": {"assistantOverrides": {"variableValues": values}}},
+        "call.artifact.variableValues": {"call": {"artifact": {"variableValues": values}}},
+        "message.artifact.variableValues": {"artifact": {"variableValues": values}},
+    }[place]
+
+
+@pytest.mark.parametrize(
+    "place",
+    ["call.assistantOverrides.variableValues", "call.artifact.variableValues", "message.artifact.variableValues"],
+)
+def test_the_line_is_found_in_variable_values(client, place):
+    message = {**_message_with(place, _line(client)), "type": "tool-calls",
+               "toolCallList": [_function("find_slots", {"reason": "knee"})]}
+    assert _results(client.post(URL, json={"message": message}, headers=SECRET))[0]["result"]["status"] == "ok"
+
+
+def test_metadata_is_used_when_variable_values_has_no_line_id():
+    other = {"variableValues": {"clinic_name": "Hudson"}}
+    message = {"call": {"assistantOverrides": {**other, "metadata": {"line_id": "from-metadata"}}, "artifact": other},
+               "artifact": other}
+    assert find_line_id(message, {}) == "from-metadata"
+
+
+def test_the_line_id_is_never_part_of_what_the_model_reads():
+    assert "line_id" not in SYSTEM_PROMPT and "line_id" not in FIRST_MESSAGE
 
 
 def test_hook_04_unknown_tool(client):

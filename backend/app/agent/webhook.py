@@ -37,8 +37,15 @@ def _dict(value: Any) -> dict:
 
 def find_line_id(message: dict, payload: dict) -> Optional[str]:
     call = _dict(message.get("call")) or _dict(payload.get("call"))
-    for metadata in (_dict(call.get("assistantOverrides")).get("metadata"), call.get("metadata")):
-        line_id = _dict(metadata).get("line_id")
+    overrides = _dict(call.get("assistantOverrides"))
+    for source in (
+        overrides.get("variableValues"),
+        _dict(call.get("artifact")).get("variableValues"),
+        _dict(message.get("artifact")).get("variableValues"),
+        overrides.get("metadata"),
+        call.get("metadata"),
+    ):
+        line_id = _dict(source).get("line_id")
         if isinstance(line_id, str) and line_id:
             return line_id
     return None
