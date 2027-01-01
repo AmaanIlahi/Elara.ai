@@ -245,13 +245,18 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 | Setting | Value | Why |
 |---|---|---|
 | `maxDurationSeconds` | 240 | Protects the credit; one detail per turn needs more time |
-| `transcriber` | `assembly-ai`, `universal-3-6-pro`, `en`, `keytermsPrompt` (default) | Names and digits were misheard on real calls |
+| `transcriber` | `assembly-ai` (default): `assemblyai-stt-3-7-realtime-agent`, `mode` `balanced` (`minEndOfTurnSilenceWhenConfident` 128, `maxTurnSilence` 1280), `vadAssistedEndpointingEnabled` false, `keytermsPrompt`, no `language` | AssemblyAI's [Vapi guide](https://www.assemblyai.com/docs/voice-agents/vapi). Names and digits were misheard on real calls |
 | `--transcriber deepgram` | `nova-3`, `en`, `endpointing` 300, `numerals`, same terms in `keyterm` | To compare the two on real calls |
-| `startSpeakingPlan` | `waitSeconds` 0.6, LiveKit smart endpointing, and two rules on the assistant's last message, first match wins: 0.8 seconds after a read-back, then 2 seconds after a question asking for a name, spelling, date of birth or phone number. Both are RE2, which has no lookahead | Callers pause while spelling or reading digits |
+| `startSpeakingPlan` with AssemblyAI | `waitSeconds` 0.4, no `smartEndpointingPlan` or `customEndpointingRules` | Either plan would replace or be ignored by AssemblyAI's end-of-turn signal |
+| `startSpeakingPlan` with Deepgram | `waitSeconds` 0.6, LiveKit smart endpointing, and two rules on the assistant's last message, first match wins: 0.8 seconds after a read-back, then 2 seconds after a question asking for a name, spelling, date of birth or phone number. Both are RE2, which has no lookahead | Callers pause while spelling or reading digits |
 | `serverMessages` | `tool-calls`, `end-of-call-report` | Same as v1 |
 | `server.credentialId` | VAPI custom credential sending `X-Vapi-Secret` | Keeps the secret out of the assistant JSON |
 | recording | off | No need to keep audio |
 | model | `gemini-3.1-flash-lite` to start | Cheap. Move to `gemini-3.8-flash` if the scenario suite fails on it |
+
+**Turn-taking with AssemblyAI.** A turn ends after 128 ms of silence when the words read as complete, and after 1280 ms in any case. There is no longer an extra wait after a question for a name or number. If real calls cut callers off while they spell or read digits, raise `maxTurnSilence` (the guide suggests 2000 to 3000 for collecting such details).
+
+**Model and fallback.** `@vapi-ai/web` 3.1.1 does not list the 3.7 agent model. If VAPI answers 400 about the speech model, the script retries once with `universal-3-6-pro`, and it prints the model that was saved. The types have no automatic-fallback field, so none is sent; the guide says VAPI enables `autoFallback` when there is no `fallbackPlan`.
 
 **Keyterms.** At most 100, deduplicated, in this order: clinic names, doctor names, seed patient names, specialties, treated words. They are read when the script runs, so run it again after adding a clinic. The field names were checked against the types in `@vapi-ai/web` 3.1.1; VAPI rejected the first version's regex (it needs RE2); it has not yet accepted the current request.
 

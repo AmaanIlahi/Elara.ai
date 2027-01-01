@@ -63,7 +63,10 @@ def test_deepgram_with_keyterms():
 
 def test_assemblyai_gets_the_same_terms_in_its_own_field():
     transcriber = sync_assistant.build_assistant("cred-1", "assemblyai")["transcriber"]
-    assert (transcriber["provider"], transcriber["speechModel"]) == ("assembly-ai", "universal-3-6-pro")
+    assert {k: v for k, v in transcriber.items() if k != "keytermsPrompt"} == {
+        "provider": "assembly-ai", "speechModel": "assemblyai-stt-3-7-realtime-agent", "mode": "balanced",
+        "minEndOfTurnSilenceWhenConfident": 128, "maxTurnSilence": 1280, "vadAssistedEndpointingEnabled": False,
+    }
     assert transcriber["keytermsPrompt"] == sync_assistant.keyterms()
     assert "keyterm" not in transcriber and all(len(t) <= 50 for t in transcriber["keytermsPrompt"])
 
@@ -74,8 +77,12 @@ def test_keyterms_stop_at_100(monkeypatch):
     assert len(sync_assistant.keyterms()) == 100
 
 
+def test_assemblyai_ends_turns_itself():
+    assert sync_assistant.build_assistant("cred-1")["startSpeakingPlan"] == {"waitSeconds": 0.4}
+
+
 def _speaking_rules():
-    plan = sync_assistant.build_assistant("cred-1")["startSpeakingPlan"]
+    plan = sync_assistant.build_assistant("cred-1", "deepgram")["startSpeakingPlan"]
     assert (plan["waitSeconds"], plan["smartEndpointingPlan"]) == (0.6, {"provider": "livekit"})
     return plan["customEndpointingRules"]
 
@@ -121,8 +128,9 @@ def _client(seen, status=201, body=None):
 
 def test_sync_creates_then_updates():
     seen = []
-    assert sync_assistant.sync("k", "cred-1", client=_client(seen)) == "asst-1"
-    assert sync_assistant.sync("k", "cred-1", "asst-1", client=_client(seen)) == "asst-1"
+    saved = ("asst-1", "assemblyai-stt-3-7-realtime-agent")
+    assert sync_assistant.sync("k", "cred-1", client=_client(seen)) == saved
+    assert sync_assistant.sync("k", "cred-1", "asst-1", client=_client(seen)) == saved
     assert [(r.method, r.url.path) for r in seen] == [("POST", "/assistant"), ("PATCH", "/assistant/asst-1")]
     assert seen[0].headers["authorization"] == "Bearer k"
 
@@ -131,6 +139,57 @@ def test_sync_reports_the_vapi_message_and_no_secret():
     with pytest.raises(RuntimeError) as error:
         sync_assistant.sync("PRIVATE-API-KEY", "cred-1", client=_client([], 400, {"message": ["bad model"]}))
     assert str(error.value) == "VAPI returned 400: bad model"
+
+
+def _answers(seen, *answers):
+    """A client that gives one canned (status, body) per request, in order."""
+    queue = list(answers)
+
+    def handler(request):
+        seen.append(request)
+        status, body = queue.pop(0)
+        return httpx.Response(status, json=body)
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _sent_models(seen):
+    return [json.loads(r.content)["transcriber"]["speechModel"] for r in seen]
+
+
+REFUSED = (400, {"message": ["transcriber.speechModel must be one of the following values: universal-3-6-pro"]})
+
+
+@pytest.mark.parametrize("assistant_id", [None, "asst-1"])
+def test_a_refused_speech_model_is_retried_once_with_the_older_one(assistant_id):
+    seen = []
+    client = _answers(seen, REFUSED, (200, {"id": "asst-1"}))
+    assert sync_assistant.sync("k", "cred-1", assistant_id, client=client) == ("asst-1", "universal-3-6-pro")
+    assert _sent_models(seen) == ["assemblyai-stt-3-7-realtime-agent", "universal-3-6-pro"]
+    assert seen[0].method == seen[1].method
+
+
+def test_a_second_refusal_is_reported():
+    seen = []
+    with pytest.raises(RuntimeError, match="speechModel"):
+        sync_assistant.sync("k", "cred-1", client=_answers(seen, REFUSED, REFUSED))
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize("status, message", [(400, "model.model must be a string"), (401, "speechModel")])
+def test_other_errors_are_not_retried(status, message):
+    seen = []
+    with pytest.raises(RuntimeError):
+        sync_assistant.sync("k", "cred-1", client=_answers(seen, (status, {"message": message})))
+    assert len(seen) == 1
+
+
+def test_main_prints_the_saved_model(capsys, monkeypatch):
+    monkeypatch.setattr(settings, "vapi_api_key", "k")
+    monkeypatch.setattr(settings, "vapi_credential_id", "cred-1")
+    monkeypatch.setattr(sync_assistant, "sync", lambda *a, **k: ("asst-1", "universal-3-6-pro"))
+    assert sync_assistant.main([]) == 0
+    assert "transcriber model: universal-3-6-pro" in capsys.readouterr().out
 
 
 REPORT = {

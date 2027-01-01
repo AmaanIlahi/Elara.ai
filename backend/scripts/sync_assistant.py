@@ -34,11 +34,14 @@ ASSISTANT_NAME = "Elara v2 Clinic Agent"
 MODEL = "gemini-3.1-flash-lite"
 MAX_CALL_SECONDS = 240
 TRANSCRIBERS = ("deepgram", "assemblyai")
-ASSEMBLYAI_MODEL = "universal-3-6-pro"  # the newest the SDK types list
+# From AssemblyAI's guide (assemblyai.com/docs/voice-agents/vapi). The model is newer
+# than the SDK types, so VAPI may refuse it; the fallback is the newest they list.
+ASSEMBLYAI_MODEL = "assemblyai-stt-3-7-realtime-agent"
+ASSEMBLYAI_FALLBACK_MODEL = "universal-3-6-pro"
 MAX_KEYTERMS = 100
 MAX_KEYTERM_CHARS = 50  # AssemblyAI's limit
 
-# A longer pause is allowed after the assistant asks for something that is said
+# Deepgram only: AssemblyAI ends turns itself. A longer pause is allowed after the assistant asks for something that is said
 # in pieces. A read-back names the same things and VAPI uses the first rule that
 # matches, so the read-back rule comes first: "yes" should not be slow. VAPI
 # requires RE2, which has no lookahead.
@@ -80,12 +83,30 @@ def _endpointing_rule(regex: str, seconds: float) -> dict:
 
 def build_transcriber(name: str) -> dict:
     if name == "assemblyai":
-        return {"provider": "assembly-ai", "language": "en", "speechModel": ASSEMBLYAI_MODEL,
-                "keytermsPrompt": keyterms()}
+        # The guide's "balanced" timing. No `language`: it is for the older streaming models.
+        # No fallbackPlan: the SDK types have no automatic-fallback switch, and the
+        # guide says VAPI turns it on when the plan is absent.
+        return {"provider": "assembly-ai", "speechModel": ASSEMBLYAI_MODEL, "mode": "balanced",
+                "minEndOfTurnSilenceWhenConfident": 128, "maxTurnSilence": 1280,
+                "vadAssistedEndpointingEnabled": False, "keytermsPrompt": keyterms()}
     if name == "deepgram":
         return {"provider": "deepgram", "model": "nova-3", "language": "en", "endpointing": 300,
                 "numerals": True, "keyterm": keyterms()}
     raise ValueError(f"unknown transcriber '{name}'")
+
+
+def build_start_speaking_plan(transcriber: str) -> dict:
+    if transcriber == "assemblyai":
+        # A smartEndpointingPlan would override AssemblyAI's end-of-turn signal.
+        return {"waitSeconds": 0.4}
+    return {
+        "waitSeconds": 0.6,
+        "smartEndpointingPlan": {"provider": "livekit"},
+        "customEndpointingRules": [
+            _endpointing_rule(READ_BACK, READ_BACK_WAIT_SECONDS),
+            _endpointing_rule(DETAIL_QUESTION, DETAIL_WAIT_SECONDS),
+        ],
+    }
 
 
 def build_assistant(credential_id: str, transcriber: str = "assemblyai") -> dict:
@@ -101,14 +122,7 @@ def build_assistant(credential_id: str, transcriber: str = "assemblyai") -> dict
         },
         "transcriber": build_transcriber(transcriber),
         "voice": {"provider": "vapi", "voiceId": "Clara"},
-        "startSpeakingPlan": {
-            "waitSeconds": 0.6,
-            "smartEndpointingPlan": {"provider": "livekit"},
-            "customEndpointingRules": [
-                _endpointing_rule(READ_BACK, READ_BACK_WAIT_SECONDS),
-                _endpointing_rule(DETAIL_QUESTION, DETAIL_WAIT_SECONDS),
-            ],
-        },
+        "startSpeakingPlan": build_start_speaking_plan(transcriber),
         "server": {"url": webhook_url(), "credentialId": credential_id},
         "serverMessages": ["tool-calls", "end-of-call-report"],
         "clientMessages": ["transcript", "status-update"],
@@ -127,18 +141,31 @@ def _error_message(response) -> str:
     return " ".join(str(message or "(no message)").split())[:500]
 
 
+def _refused_speech_model(response) -> bool:
+    # Not just "model": the body also has the language model's `model.model`.
+    message = _error_message(response).casefold()
+    return response.status_code == 400 and any(
+        hint in message for hint in ("speechmodel", "speech model", ASSEMBLYAI_MODEL))
+
+
 def sync(api_key: str, credential_id: str, assistant_id: str = None, client=None,
-         transcriber: str = "assemblyai") -> str:
-    """Returns the assistant id. Raises RuntimeError with VAPI's message only."""
+         transcriber: str = "assemblyai") -> tuple:
+    """Returns (assistant id, saved transcriber model). Raises RuntimeError with VAPI's message only."""
     body = build_assistant(credential_id, transcriber)
     headers = {"Authorization": f"Bearer {api_key}"}
     owned = client is None
     client = client or httpx.Client(timeout=30.0)
-    try:
+
+    def send():
         if assistant_id:
-            response = client.patch(f"{API}/{assistant_id}", headers=headers, json=body)
-        else:
-            response = client.post(API, headers=headers, json=body)
+            return client.patch(f"{API}/{assistant_id}", headers=headers, json=body)
+        return client.post(API, headers=headers, json=body)
+
+    try:
+        response = send()
+        if transcriber == "assemblyai" and _refused_speech_model(response):
+            body["transcriber"]["speechModel"] = ASSEMBLYAI_FALLBACK_MODEL
+            response = send()
     except httpx.HTTPError as error:
         raise RuntimeError(f"could not reach VAPI ({type(error).__name__})")
     finally:
@@ -146,7 +173,9 @@ def sync(api_key: str, credential_id: str, assistant_id: str = None, client=None
             client.close()
     if response.status_code >= 400:
         raise RuntimeError(f"VAPI returned {response.status_code}: {_error_message(response)}")
-    return response.json()["id"]
+    saved = response.json()
+    field = "speechModel" if transcriber == "assemblyai" else "model"
+    return saved["id"], (saved.get("transcriber") or {}).get(field) or body["transcriber"][field]
 
 
 def main(argv=None) -> int:
@@ -173,13 +202,14 @@ def main(argv=None) -> int:
         print("PUBLIC_BACKEND_BASE_URL must be a public https URL (a deploy or a tunnel). Nothing was sent.")
         return 2
     try:
-        assistant_id = sync(settings.vapi_api_key, settings.vapi_credential_id, settings.vapi_assistant_id,
+        assistant_id, model = sync(settings.vapi_api_key, settings.vapi_credential_id, settings.vapi_assistant_id,
                             transcriber=args.transcriber)
     except RuntimeError as error:
         print(error)
         return 1
     print(f"assistant id: {assistant_id}")
     print(f"transcriber: {args.transcriber}")
+    print(f"transcriber model: {model}")
     if not settings.vapi_assistant_id:
         print("Put this in VAPI_ASSISTANT_ID and NEXT_PUBLIC_VAPI_ASSISTANT_ID so the next run updates it.")
     return 0
