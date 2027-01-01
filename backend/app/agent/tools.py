@@ -60,7 +60,7 @@ class Args(BaseModel):
 
 class FindSlotsArgs(Args):
     reason: str = Field("", description="Why the caller wants a visit, in their words")
-    day: str = Field("", description="A weekday, 'today', 'tomorrow', 'January 7' or YYYY-MM-DD")
+    day: str = Field("", description="A weekday, 'today', 'tomorrow', 'January 7' or YYYY-MM-DD. Pass the day the caller named, even if they then changed the body part.")
     part_of_day: str = Field("", description="morning, afternoon or evening")
     doctor: str = Field("", description="Doctor's last name, if the caller asked for one")
 
