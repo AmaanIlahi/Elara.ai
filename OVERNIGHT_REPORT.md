@@ -194,5 +194,7 @@ Ask for a time on Tuesday.
 - Anything involving real VAPI: whether it accepts the assistant body, fills `{{variables}}`, sends `line_id` where expected, or plays the switch smoothly.
 - The page in a real browser: its look, captions, mute, microphone prompt and tab-close beacon. I confirmed only that `/` and `/chat` return 200 and that lint and build pass.
 - The Docker images. `frontend/Dockerfile` copies `/app/public`, which does not exist in the repo; this predates tonight and may fail a Docker build.
-- `.github/workflows/tests.yml` on GitHub. It runs for the first time on push.
-- Nothing was pushed when this was written; see the end of the file.
+
+## Push and CI
+
+`git push -u origin v2-voice` succeeded. The `tests` workflow then ran on GitHub for commit `2c375c2` and finished with `success` in 38 s. No pull request was opened.
