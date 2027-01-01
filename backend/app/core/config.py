@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     vapi_webhook_secret: Optional[str] = None
     public_backend_base_url: str = "http://localhost:8000"
     vapi_assistant_name: str = "Elara Voice Scheduler"
+    # v2: used by scripts/sync_assistant.py only.
+    vapi_assistant_id: Optional[str] = None
+    vapi_credential_id: Optional[str] = None
 
     model_config = SettingsConfigDict(
         env_file=".env",

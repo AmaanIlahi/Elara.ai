@@ -1,9 +1,5 @@
-import ChatShell from "@/components/chat/ChatShell";
+import CallScreen from "@/components/call/CallScreen";
 
 export default function HomePage() {
-  return (
-    <main className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-sky-100">
-      <ChatShell />
-    </main>
-  );
+  return <CallScreen />;
 }

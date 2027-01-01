@@ -1,0 +1,122 @@
+"""Milestone 3, backend side, with mocked VAPI payloads. No network."""
+
+import importlib.util
+import json
+import logging
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app.agent import payload_keys
+from app.clinics.store import PlatformStore
+from app.core.config import settings
+from app.lines.metrics import extract_metrics
+
+BACKEND = Path(__file__).resolve().parents[2]
+SECRET = {"X-Vapi-Secret": "s3cret"}
+
+# Imported for its request builder and HTTP function. The script itself is never run.
+_spec = importlib.util.spec_from_file_location("sync_assistant", BACKEND / "scripts" / "sync_assistant.py")
+sync_assistant = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sync_assistant)
+
+
+@pytest.fixture(autouse=True)
+def configured(monkeypatch):
+    monkeypatch.setattr(settings, "vapi_webhook_secret", "s3cret")
+    monkeypatch.setattr(settings, "public_backend_base_url", "https://backend.example")
+    payload_keys._logged.clear()
+
+
+def test_assistant_settings_match_section_8():
+    body = sync_assistant.build_assistant("cred-1")
+    assert body["maxDurationSeconds"] == 180
+    assert body["serverMessages"] == ["tool-calls", "end-of-call-report"]
+    assert body["server"] == {"url": "https://backend.example/api/v1/lines/webhook", "credentialId": "cred-1"}
+    assert body["artifactPlan"] == {"recordingEnabled": False}
+    assert (body["model"]["provider"], body["model"]["model"]) == ("google", "gemini-3.1-flash-lite")
+    assert len(body["model"]["tools"]) == 9
+    assert all("server" not in tool for tool in body["model"]["tools"])
+    text = json.dumps(body)
+    for variable in ("{{clinic_name}}", "{{greeting}}", "{{clinic_brief}}", "{{today}}"):
+        assert variable in text
+    assert "s3cret" not in text
+
+
+def _client(seen, status=201, body=None):
+    """An httpx client whose requests never leave the process."""
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(status, json=body or {"id": "asst-1"})
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_sync_creates_then_updates():
+    seen = []
+    assert sync_assistant.sync("k", "cred-1", client=_client(seen)) == "asst-1"
+    assert sync_assistant.sync("k", "cred-1", "asst-1", client=_client(seen)) == "asst-1"
+    assert [(r.method, r.url.path) for r in seen] == [("POST", "/assistant"), ("PATCH", "/assistant/asst-1")]
+    assert seen[0].headers["authorization"] == "Bearer k"
+
+
+def test_sync_reports_the_vapi_message_and_no_secret():
+    with pytest.raises(RuntimeError) as error:
+        sync_assistant.sync("PRIVATE-API-KEY", "cred-1", client=_client([], 400, {"message": ["bad model"]}))
+    assert str(error.value) == "VAPI returned 400: bad model"
+
+
+REPORT = {
+    "type": "end-of-call-report",
+    "endedReason": "customer-ended-call",
+    "startedAt": "2027-01-05T15:00:00.000Z",
+    "endedAt": "2027-01-05T15:01:30.500Z",
+    "cost": 0.1234,
+    "artifact": {"performanceMetrics": {"turnLatencyAverage": 900,
+                                        "turnLatencies": [{"turnLatency": v} for v in (700, 1100, 900)]}},
+    "transcript": "PRIVATE-TRANSCRIPT",
+}
+
+
+def test_metrics_from_a_report():
+    assert extract_metrics(REPORT) == {
+        "turn_latency_p50_ms": 900, "turn_latency_p95_ms": 1100, "turn_latency_average_ms": 900,
+        "turns": 3, "seconds": 90.5, "cost": 0.1234,
+    }
+
+
+@pytest.mark.parametrize(
+    "message",
+    [{}, {"artifact": None}, {"artifact": {"performanceMetrics": {"turnLatencies": "x"}}},
+     {"cost": "free", "startedAt": 5, "endedAt": None}],
+)
+def test_missing_numbers_are_null(message):
+    assert set(extract_metrics(message).values()) == {None}
+
+
+def test_report_is_stored_and_the_line_closed(client):
+    line_id = client.post("/api/v1/lines", json={"clinic_id": "hudson-ortho"}).json()["line_id"]
+    message = {**REPORT, "call": {"assistantOverrides": {"metadata": {"line_id": line_id}}}}
+    assert client.post("/api/v1/lines/webhook", json={"message": message}, headers=SECRET).status_code == 200
+    with PlatformStore() as platform:
+        row = dict(platform.one("SELECT * FROM call_metrics WHERE line_id = ?", (line_id,)))
+        dumped = json.dumps([dict(r) for r in platform.all("SELECT * FROM lines")])
+    assert (row["cost"], row["seconds"], row["turns"]) == (0.1234, 90.5, 3)
+    assert "PRIVATE" not in dumped
+
+
+def test_first_payload_keys_are_logged_once_without_values(client, caplog):
+    line_id = client.post("/api/v1/lines", json={"clinic_id": "hudson-ortho"}).json()["line_id"]
+    body = {"message": {"type": "tool-calls", "call": {"assistantOverrides": {"metadata": {"line_id": line_id}}},
+                        "toolCallList": [{"id": "SECRETID", "function": {"name": "find_slots",
+                                                                        "arguments": {"reason": "PRIVATE knee"}}}]}}
+    with caplog.at_level(logging.WARNING, logger="elara.agent"):
+        client.post("/api/v1/lines/webhook", json=body, headers=SECRET)
+        client.post("/api/v1/lines/webhook", json=body, headers=SECRET)
+    lines = [r.getMessage() for r in caplog.records if "payload keys" in r.getMessage()]
+    assert len(lines) == 1
+    assert "message.call.assistantOverrides.metadata.line_id" in lines[0]
+    for value in (line_id, "SECRETID", "PRIVATE", "reason"):
+        assert value not in lines[0]

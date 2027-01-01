@@ -244,3 +244,77 @@ export async function downloadCalendarFile(
   link.remove();
   URL.revokeObjectURL(url);
 }
+
+// --- v2: clinics and lines ---------------------------------------------------
+
+const VISITOR_ID_KEY = "elara_visitor_id";
+
+// Kept in sessionStorage: it separates this tab's review requests and outage
+// switches from other visitors'. It is not a login.
+function visitorHeaders(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  const id = sessionStorage.getItem(VISITOR_ID_KEY);
+  return id ? { "X-Visitor-Id": id } : {};
+}
+
+function rememberVisitor(id: unknown) {
+  if (typeof window === "undefined" || typeof id !== "string") return;
+  sessionStorage.setItem(VISITOR_ID_KEY, id);
+}
+
+export type Clinic = {
+  id: string;
+  name: string;
+  summary: string;
+  specialties: string[];
+};
+
+export type OpenedLine = {
+  line_id: string;
+  visitor_id: string;
+  clinic: { id: string; name: string };
+  variables: Record<string, string>;
+};
+
+export async function fetchClinics(options: RequestOptions = {}): Promise<Clinic[]> {
+  const response = await apiFetch(
+    `${API_BASE_URL}/api/v1/clinics`,
+    { method: "GET", headers: visitorHeaders() },
+    options
+  );
+  const data = await parseOrThrow<{ clinics: Clinic[]; visitor_id: string }>(response);
+  rememberVisitor(data.visitor_id);
+  return data.clinics;
+}
+
+export async function openLine(
+  clinicId: string,
+  options: RequestOptions = {}
+): Promise<OpenedLine> {
+  const init = jsonPost({ clinic_id: clinicId });
+  init.headers = { ...(init.headers as Record<string, string>), ...visitorHeaders() };
+  const response = await apiFetch(`${API_BASE_URL}/api/v1/lines`, init, options);
+  const line = await parseOrThrow<OpenedLine>(response);
+  rememberVisitor(line.visitor_id);
+  return line;
+}
+
+const lineUrl = (lineId: string) => `${API_BASE_URL}/api/v1/lines/${encodeURIComponent(lineId)}`;
+
+export const lineEventsUrl = (lineId: string) => `${lineUrl(lineId)}/events`;
+
+/** Never throws: the server also expires a line that was not closed. */
+export async function endLine(lineId: string): Promise<void> {
+  try {
+    await apiFetch(`${lineUrl(lineId)}/end`, { method: "POST", keepalive: true }, { retries: 1 });
+  } catch {
+    // nothing useful to show the caller
+  }
+}
+
+/** For a closing tab, where an ordinary request would be cancelled. */
+export function beaconEndLine(lineId: string): void {
+  if (typeof navigator !== "undefined" && navigator.sendBeacon) {
+    navigator.sendBeacon(`${lineUrl(lineId)}/end`);
+  }
+}

@@ -10,11 +10,13 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+from app.agent.payload_keys import log_first
 from app.agent.runner import run_tool_calls
 from app.clinics.store import PlatformStore
 from app.core.config import settings
 from app.core.limiter import limiter
 from app.lines import service as lines
+from app.lines.metrics import store_metrics
 
 router = APIRouter(tags=["lines"])
 
@@ -78,7 +80,8 @@ def _handle_end_of_call(message: dict, payload: dict) -> None:
     # Only a short machine-readable reason is kept: no transcript, summary or audio.
     reason = message.get("endedReason")
     outcome = reason if isinstance(reason, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", reason) else "ended"
-    lines.end_line(line_id, outcome=outcome)
+    if lines.end_line(line_id, outcome=outcome):
+        store_metrics(line_id, message)
 
 
 @router.post("/lines/webhook")
@@ -92,6 +95,8 @@ async def lines_webhook(request: Request):
         return JSONResponse({"error": "invalid JSON"}, status_code=400)
     message = _dict(payload.get("message"))
     kind = message.get("type")
+    if kind in ("tool-calls", "end-of-call-report"):
+        log_first(kind, payload)  # TEMPORARY, see payload_keys.py
     if kind == "tool-calls":
         return {"results": await run_in_threadpool(_handle_tool_calls, message, payload)}
     if kind == "end-of-call-report":
