@@ -28,6 +28,7 @@ sys.path.insert(0, str(BACKEND))
 if __name__ == "__main__":
     os.chdir(BACKEND)  # so .env and ./data are found, before settings are read
 
+from app.agent.matching import spoken_phone  # noqa: E402
 from app.agent.prompt import FIRST_MESSAGE, SYSTEM_PROMPT, render  # noqa: E402
 from app.agent.runner import run_tool_calls  # noqa: E402
 from app.agent.schemas import tool_declarations  # noqa: E402
@@ -254,6 +255,18 @@ def judge(expect: dict, conversation: Conversation, state: dict) -> list:
     before = expect.get("no_switch_before_turn")
     if before and any(e["name"] == "switch_line" and e["turn"] < before for e in log):
         failures.append("switched before the caller agreed")
+
+    prepared = [e for e in log if e["name"] == "prepare_booking"]
+    if expect.get("no_full_phone") and any(
+        len(re.sub(r"\D", "", spoken_phone(str(e["arguments"].get("phone", ""))))) >= 10 for e in prepared
+    ):
+        failures.append("passed a 10-digit phone number the caller never gave")
+    wanted = expect.get("booked_name")
+    if wanted:
+        read_back = [e["arguments"] for e in prepared if e["status"] == "read_back"]
+        got = f"{read_back[-1].get('first_name', '')} {read_back[-1].get('last_name', '')}" if read_back else ""
+        if got.casefold() != wanted.casefold():
+            failures.append(f"prepared the booking as '{got}', expected '{wanted}'")
 
     added = state["appointments"]
     booked = [a for a in added if a["status"] == "booked"]

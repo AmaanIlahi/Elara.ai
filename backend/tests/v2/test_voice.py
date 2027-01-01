@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import logging
+import re
 from pathlib import Path
 
 import httpx
@@ -31,7 +32,7 @@ def configured(monkeypatch):
 
 def test_assistant_settings_match_section_8():
     body = sync_assistant.build_assistant("cred-1")
-    assert body["maxDurationSeconds"] == 180
+    assert body["maxDurationSeconds"] == 240
     assert body["serverMessages"] == ["tool-calls", "end-of-call-report"]
     assert body["server"] == {"url": "https://backend.example/api/v1/lines/webhook", "credentialId": "cred-1"}
     assert body["artifactPlan"] == {"recordingEnabled": False}
@@ -42,6 +43,54 @@ def test_assistant_settings_match_section_8():
     for variable in ("{{clinic_name}}", "{{greeting}}", "{{clinic_brief}}", "{{today}}"):
         assert variable in text
     assert "s3cret" not in text
+
+
+def test_the_default_transcriber_is_deepgram_with_keyterms():
+    transcriber = sync_assistant.build_assistant("cred-1")["transcriber"]
+    terms = transcriber.pop("keyterm")
+    assert transcriber == {"provider": "deepgram", "model": "nova-3", "language": "en", "endpointing": 300,
+                           "numerals": True}
+    assert 0 < len(terms) <= 100 and len(terms) == len({t.casefold() for t in terms})
+    for term in ("Hudson Orthopedics", "Dr. Sarah Chen", "Maria Lopez", "Dermatology", "shoulder"):
+        assert term in terms
+    order = [terms.index(t) for t in ("Hudson Orthopedics", "Dr. Sarah Chen", "Maria Lopez", "Dermatology", "shoulder")]
+    assert order == sorted(order)
+
+
+def test_assemblyai_gets_the_same_terms_in_its_own_field():
+    transcriber = sync_assistant.build_assistant("cred-1", "assemblyai")["transcriber"]
+    assert (transcriber["provider"], transcriber["speechModel"]) == ("assembly-ai", "universal-3-6-pro")
+    assert transcriber["keytermsPrompt"] == sync_assistant.keyterms()
+    assert "keyterm" not in transcriber and all(len(t) <= 50 for t in transcriber["keytermsPrompt"])
+
+
+def test_keyterms_stop_at_100(monkeypatch):
+    people = [{"first_name": "Pat", "last_name": f"Number{i}"} for i in range(200)]
+    monkeypatch.setattr(sync_assistant, "load_seed", lambda clinic_id: {"patients": people})
+    assert len(sync_assistant.keyterms()) == 100
+
+
+def test_the_speaking_plan_waits_longer_after_a_detail_question():
+    plan = sync_assistant.build_assistant("cred-1")["startSpeakingPlan"]
+    assert (plan["waitSeconds"], plan["smartEndpointingPlan"]) == (0.6, {"provider": "livekit"})
+    [rule] = plan["customEndpointingRules"]
+    assert (rule["type"], rule["timeoutSeconds"]) == ("assistant", 2)
+    asks = re.compile(rule["regex"], re.IGNORECASE)
+    for question in ("May I have your first name?", "How do you spell that?", "What is your date of birth?",
+                     "And your phone number?", "I heard nine digits. Please say the whole number again."):
+        assert asks.search(question), question
+    for other in ("Which day would you like?", "Let me read that back: Jane Rowe, phone number 2 1 2. Is that right?",
+                  "Your name is Jane Rowe.\nIs that correct?"):
+        assert not asks.search(other), other
+
+
+@pytest.mark.parametrize("name", ["deepgram", "assemblyai"])
+def test_dry_run_names_the_transcriber_and_sends_nothing(name, capsys, monkeypatch):
+    monkeypatch.setattr(sync_assistant, "sync", lambda *a, **k: pytest.fail("sent"))
+    assert sync_assistant.main(["--dry-run", "--transcriber", name]) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["transcriber"]["provider"] == name.replace("assemblyai", "assembly-ai")
+    assert out.err.strip() == f"transcriber: {name}"
 
 
 def _client(seen, status=201, body=None):

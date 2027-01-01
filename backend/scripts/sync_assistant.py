@@ -2,6 +2,7 @@
 
     python scripts/sync_assistant.py --dry-run   # print the request body, send nothing
     python scripts/sync_assistant.py             # create, or update VAPI_ASSISTANT_ID
+    python scripts/sync_assistant.py --transcriber assemblyai
 
 Reads VAPI_API_KEY, VAPI_CREDENTIAL_ID, VAPI_ASSISTANT_ID and
 PUBLIC_BACKEND_BASE_URL from the environment or backend/.env. Prints the
@@ -24,19 +25,65 @@ if __name__ == "__main__":
 
 from app.agent.prompt import FIRST_MESSAGE, SYSTEM_PROMPT  # noqa: E402
 from app.agent.schemas import tool_declarations  # noqa: E402
+from app.clinics.registry import load_clinics  # noqa: E402
+from app.clinics.seed import load_seed  # noqa: E402
 from app.core.config import settings  # noqa: E402
 
 API = "https://api.vapi.ai/assistant"
 ASSISTANT_NAME = "Elara v2 Clinic Agent"
 MODEL = "gemini-3.1-flash-lite"
-MAX_CALL_SECONDS = 180
+MAX_CALL_SECONDS = 240
+TRANSCRIBERS = ("deepgram", "assemblyai")
+ASSEMBLYAI_MODEL = "universal-3-6-pro"  # the newest the SDK types list
+MAX_KEYTERMS = 100
+MAX_KEYTERM_CHARS = 50  # AssemblyAI's limit
+
+# A longer pause is allowed after the assistant asks for something that is said
+# in pieces. A read-back names the same things, so it is excluded: "yes" should
+# not be slow. VAPI runs these as JavaScript regular expressions.
+DETAIL_QUESTION = (
+    r"^(?![\s\S]*(?:is that (?:right|correct)|read that back))"
+    r"[\s\S]*\b(?:name|spell|spelled|spelling|date of birth|birth ?date|birthday|born|phone|digits|whole number)\b"
+)
+DETAIL_WAIT_SECONDS = 2
 
 
 def webhook_url() -> str:
     return f"{settings.public_backend_base_url.rstrip('/')}{settings.api_v1_prefix}/lines/webhook"
 
 
-def build_assistant(credential_id: str) -> dict:
+def keyterms() -> list:
+    """Words the transcriber should expect: names first, then what clinics treat."""
+    clinics = list(load_clinics().values())
+    doctors = [d for c in clinics for d in c.doctors]
+    patients = [p for c in clinics for p in (load_seed(c.id) or {}).get("patients", [])]
+    candidates = (
+        [c.name for c in clinics]
+        + [d.name for d in doctors]
+        + [f"{p['first_name']} {p['last_name']}" for p in patients]
+        + [d.specialty for d in doctors]
+        + [t for d in doctors for t in d.treats]
+    )
+    terms, seen = [], set()
+    for term in candidates:
+        term = " ".join(term.split())
+        if term and len(term) <= MAX_KEYTERM_CHARS and term.casefold() not in seen:
+            seen.add(term.casefold())
+            terms.append(term)
+    return terms[:MAX_KEYTERMS]
+
+
+def build_transcriber(name: str) -> dict:
+    if name == "assemblyai":
+        return {"provider": "assembly-ai", "language": "en", "speechModel": ASSEMBLYAI_MODEL,
+                "keytermsPrompt": keyterms()}
+    if name == "deepgram":
+        return {"provider": "deepgram", "model": "nova-3", "language": "en", "endpointing": 300,
+                "numerals": True, "keyterm": keyterms()}
+    raise ValueError(f"unknown transcriber '{name}'")
+
+
+def build_assistant(credential_id: str, transcriber: str = "deepgram") -> dict:
     return {
         "name": ASSISTANT_NAME,
         "firstMessage": FIRST_MESSAGE,
@@ -47,7 +94,20 @@ def build_assistant(credential_id: str) -> dict:
             # No per-tool server: the assistant's server below receives every call.
             "tools": [{"type": "function", "async": False, "function": d} for d in tool_declarations()],
         },
+        "transcriber": build_transcriber(transcriber),
         "voice": {"provider": "vapi", "voiceId": "Clara"},
+        "startSpeakingPlan": {
+            "waitSeconds": 0.6,
+            "smartEndpointingPlan": {"provider": "livekit"},
+            "customEndpointingRules": [
+                {
+                    "type": "assistant",
+                    "regex": DETAIL_QUESTION,
+                    "regexOptions": [{"type": "ignore-case", "enabled": True}],
+                    "timeoutSeconds": DETAIL_WAIT_SECONDS,
+                }
+            ],
+        },
         "server": {"url": webhook_url(), "credentialId": credential_id},
         "serverMessages": ["tool-calls", "end-of-call-report"],
         "clientMessages": ["transcript", "status-update"],
@@ -66,9 +126,10 @@ def _error_message(response) -> str:
     return " ".join(str(message or "(no message)").split())[:500]
 
 
-def sync(api_key: str, credential_id: str, assistant_id: str = None, client=None) -> str:
+def sync(api_key: str, credential_id: str, assistant_id: str = None, client=None,
+         transcriber: str = "deepgram") -> str:
     """Returns the assistant id. Raises RuntimeError with VAPI's message only."""
-    body = build_assistant(credential_id)
+    body = build_assistant(credential_id, transcriber)
     headers = {"Authorization": f"Bearer {api_key}"}
     owned = client is None
     client = client or httpx.Client(timeout=30.0)
@@ -90,10 +151,13 @@ def sync(api_key: str, credential_id: str, assistant_id: str = None, client=None
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true", help="print the request body and stop")
+    parser.add_argument("--transcriber", choices=TRANSCRIBERS, default="deepgram")
     args = parser.parse_args(argv)
 
     if args.dry_run:
-        print(json.dumps(build_assistant(settings.vapi_credential_id or "<VAPI_CREDENTIAL_ID>"), indent=2))
+        body = build_assistant(settings.vapi_credential_id or "<VAPI_CREDENTIAL_ID>", args.transcriber)
+        print(json.dumps(body, indent=2))
+        print(f"transcriber: {args.transcriber}", file=sys.stderr)  # stdout stays valid JSON
         return 0
 
     missing = [
@@ -108,11 +172,13 @@ def main(argv=None) -> int:
         print("PUBLIC_BACKEND_BASE_URL must be a public https URL (a deploy or a tunnel). Nothing was sent.")
         return 2
     try:
-        assistant_id = sync(settings.vapi_api_key, settings.vapi_credential_id, settings.vapi_assistant_id)
+        assistant_id = sync(settings.vapi_api_key, settings.vapi_credential_id, settings.vapi_assistant_id,
+                            transcriber=args.transcriber)
     except RuntimeError as error:
         print(error)
         return 1
     print(f"assistant id: {assistant_id}")
+    print(f"transcriber: {args.transcriber}")
     if not settings.vapi_assistant_id:
         print("Put this in VAPI_ASSISTANT_ID and NEXT_PUBLIC_VAPI_ASSISTANT_ID so the next run updates it.")
     return 0

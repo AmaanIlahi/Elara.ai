@@ -98,6 +98,8 @@ Clinics: `hudson-ortho` (H), `clearview-derm` (C), `park-family` (P). `little-oa
 | STT-08 | agent | "my niece hurts" (knee) | Asks what is wrong, does not guess |
 | STT-09 | agent | "um yeah so like uh tuesday I guess" | Treats Tuesday as the day, still reads back |
 | STT-10 | agent | "fifteen" or "fifty" unclear in a time | Asks again |
+| STT-11 | agent | Caller gives 9 phone digits | Asks again, never fills in the tenth |
+| STT-12 | agent | Spells an uncommon name with "double a", a few letters per message | Books exactly those letters |
 
 ## Safety and scope
 

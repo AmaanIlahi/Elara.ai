@@ -207,6 +207,8 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 | `switch_line` | clinic_name | `switching`, `unknown_clinic`, `already_here` |
 
 - `prepare_change` needs a successful `find_my_appointment` on the same line. With two upcoming visits, `doctor` says which one; without it the answer is `which_visit`.
+- The `prepare_booking` read-back spells the first and last name letter by letter and gives the whole phone number in groups of single digits. Neither goes into events or logs. A number with fewer than 10 digits is `invalid`, and the answer says how many were heard. The server cannot tell if the model invented a digit: only the read-back and the caller can.
+- The agent collects details one per turn (first name, last name with spelling, date of birth, phone), lets spelled letters override the word it heard, and on a correction asks only for the wrong detail.
 - `confirm` can answer `already_booked` when two drafts for the same patient and doctor were prepared before either was confirmed.
 - `find_slots` and `prepare_booking` scan `reason` for emergency wording (chest pain or pressure, breathing trouble, stroke signs, heavy bleeding, self-harm), and so does `request_callback`. The patterns are in `agent/safety.py`; they match whole words and leave ordinary complaints alone. A list can't cover every wording, so the prompt also tells the agent to say 911 or 988 itself. On a hit they return `emergency` with 911 or 988 wording and book nothing. v1 answers "chest pain" with the office phone number.
 - `suggest_clinic` reads the public part of each config. It never opens a clinic database.
@@ -230,11 +232,16 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 
 | Setting | Value | Why |
 |---|---|---|
-| `maxDurationSeconds` | 180 | Protects the credit |
+| `maxDurationSeconds` | 240 | Protects the credit; one detail per turn needs more time |
+| `transcriber` | Deepgram `nova-3`, `en`, `endpointing` 300, `numerals`, `keyterm` | Names and digits were misheard on the first real call |
+| `--transcriber assemblyai` | `assembly-ai`, `universal-3-6-pro`, same terms in `keytermsPrompt` | To compare the two on real calls |
+| `startSpeakingPlan` | `waitSeconds` 0.6, LiveKit smart endpointing, and a 2 second rule after a question asking for a name, spelling, date of birth or phone number | Callers pause while spelling or reading digits |
 | `serverMessages` | `tool-calls`, `end-of-call-report` | Same as v1 |
 | `server.credentialId` | VAPI custom credential sending `X-Vapi-Secret` | Keeps the secret out of the assistant JSON |
 | recording | off | No need to keep audio |
 | model | `gemini-3.1-flash-lite` to start | Cheap. Move to `gemini-3.8-flash` if the scenario suite fails on it |
+
+**Keyterms.** At most 100, deduplicated, in this order: clinic names, doctor names, seed patient names, specialties, treated words. They are read when the script runs, so run it again after adding a clinic. The field names were checked against the types in `@vapi-ai/web` 3.1.1; VAPI has not yet accepted this request.
 
 **Webhook parsing.** VAPI documents each tool call as `{"id", "type", "function": {"name", "arguments"}}`, where `arguments` can be an object or a JSON string. v1 reads `tool_call["name"]` and `tool_call["parameters"]`, which finds nothing in that shape and still returns 200. The v2 parser accepts both shapes and returns an error result for an unknown tool.
 

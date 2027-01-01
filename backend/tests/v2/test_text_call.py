@@ -208,3 +208,16 @@ def test_the_17_year_old_caller_is_17_on_any_run_date(today):
     furthest = max(c.booking.max_days_ahead for c in load_clinics().values())
     assert _age_on(born, today) == 17
     assert _age_on(born, today + timedelta(days=furthest)) == 17
+
+
+def test_judge_checks_the_phone_digits_and_the_spelled_name():
+    def judged(expect, **arguments):
+        conversation = type("C", (), {})()
+        conversation.replies = ["ok"]
+        conversation.log = [{"name": "prepare_booking", "status": "read_back", "turn": 1, "arguments": arguments}]
+        return text_call.judge(expect, conversation, {"appointments": [], "reviews": []})
+
+    assert judged({"no_full_phone": True}, phone="212 555 017") == []
+    assert judged({"no_full_phone": True}, phone="2125550170")
+    assert judged({"booked_name": "Tavi Kraaven"}, first_name="Tavi", last_name="kraaven") == []
+    assert judged({"booked_name": "Tavi Kraaven"}, first_name="Tavi", last_name="Kraven")

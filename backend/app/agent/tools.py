@@ -6,6 +6,7 @@ sentence the agent can speak.
 """
 
 import json
+import re
 import secrets
 from datetime import date, datetime, timedelta
 from typing import Literal, Optional
@@ -50,6 +51,7 @@ MAX_TEXT = 300
 
 
 DOB_HELP = "Date of birth exactly as the caller said it, year included. Never change it."
+PHONE_HELP = "US phone number: only the digits the caller said. Never add, drop or guess one."
 
 
 class Args(BaseModel):
@@ -68,7 +70,7 @@ class PrepareBookingArgs(Args):
     first_name: str = Field("", description="Patient's first name")
     last_name: str = Field("", description="Patient's last name")
     dob: str = Field("", description=DOB_HELP)
-    phone: str = Field("", description="Patient's 10-digit US phone number")
+    phone: str = Field("", description=PHONE_HELP)
     reason: str = Field("", description="Reason for the visit")
 
 
@@ -94,7 +96,7 @@ class PatientDetailsArgs(IdentityArgs):
 
 class CallbackArgs(Args):
     first_name: str = Field("", description="Caller's first name")
-    phone: str = Field("", description="10-digit number to call back")
+    phone: str = Field("", description="Number to call back. " + PHONE_HELP)
     reason: str = Field("", description="What they need, in one short sentence")
     topic: str = Field("", description="One or two words, for example billing")
 
@@ -154,6 +156,18 @@ def _clean_name(value: str) -> Optional[str]:
     if not name or len(name) > 60 or not all(c.isalpha() or c in " -'.\u2019" for c in name):
         return None
     return name
+
+
+_SPELLED = {" ": "space", "-": "hyphen", "'": "apostrophe", "\u2019": "apostrophe", ".": "period"}
+
+
+def _spelled(name: str) -> str:
+    return ", ".join(_SPELLED.get(c, c.upper()) for c in name)
+
+
+def _grouped(phone: str) -> str:
+    """"2 1 2, 5 5 5, 0 1 7 7", so a voice says single digits."""
+    return ", ".join(" ".join(group) for group in (phone[:3], phone[3:6], phone[6:]))
 
 
 def _dob(value: str) -> Optional[str]:
@@ -275,7 +289,11 @@ def prepare_booking(store: ClinicStore, line: Line, args: PrepareBookingArgs) ->
         if not value
     ]
     if missing:
-        return _result("invalid", f"I need a valid {', '.join(missing)}.", fields=missing)
+        say = f"I need a valid {', '.join(missing)}."
+        heard = len(re.sub(r"\D", "", spoken_phone(args.phone)))
+        if not phone and 0 < heard < 10:
+            say += f" I only heard {heard} digits of the phone number, so please say the whole number again."
+        return _result("invalid", say, fields=missing)
 
     try:
         slot = schedule.slot(args.slot_id)
@@ -325,8 +343,9 @@ def prepare_booking(store: ClinicStore, line: Line, args: PrepareBookingArgs) ->
     approval = " The front desk has to approve this one." if review_reason else ""
     return _result(
         "read_back",
-        f"Let me read that back: {first} {last}, born {_spoken_date(dob)}, {slot.doctor_name} on "
-        f"{_when(slot.start_at)}, phone ending {phone[-4:]}.{approval} Is that right?",
+        f"Let me read that back: {first} {last}. First name spelled {_spelled(first)}. "
+        f"Last name spelled {_spelled(last)}. Born {_spoken_date(dob)}, {slot.doctor_name} on "
+        f"{_when(slot.start_at)}, phone number {_grouped(phone)}.{approval} Is that right?",
         draft_id=draft_id,
         needs_review=bool(review_reason),
     )
