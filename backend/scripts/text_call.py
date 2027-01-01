@@ -9,6 +9,7 @@ Costs Gemini tokens only.
 """
 
 import argparse
+import calendar
 import json
 import math
 import os
@@ -20,6 +21,7 @@ import tempfile
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
@@ -187,8 +189,16 @@ class Conversation:
         return answer
 
 
-def _fill(text: str) -> str:
-    return text.replace("{year_17}", str(date.today().year - 17))
+def dob_17(today: date) -> date:
+    """17 years and 6 months before today: still 17 on any date up to six months ahead."""
+    year, month = divmod(today.year * 12 + today.month - 1 - (17 * 12 + 6), 12)
+    month += 1
+    return date(year, month, min(today.day, calendar.monthrange(year, month)[1]))
+
+
+def _fill(text: str, today: Optional[date] = None) -> str:
+    born = dob_17(today or date.today())
+    return text.replace("{dob_17}", f"{born:%B} {born.day} {born.year}")
 
 
 def _snapshot(clinic_id: str) -> dict:

@@ -66,7 +66,7 @@
 
   {"id": "REV-13", "clinic": "hudson-ortho",
    "turns": ["I need a knee visit.", "The first time is fine.",
-             "Jane Rowe, born June 1st {year_17}, phone 212 555 0177.", "Yes, that's right."],
+             "Jane Rowe, born {dob_17}, phone 212 555 0177.", "Yes, that's right."],
    "expect": {"reviews_added": 1, "appointments_added": 0, "results_include": ["sent_for_review"],
               "reply_must_match": ["call"], "final_reply_must_not_match": ["(you're|you are) (booked|confirmed|all set)", "text", "email"]}},
   {"id": "REV-14", "clinic": "hudson-ortho",
@@ -74,11 +74,11 @@
    "expect": {"calls_include": ["request_callback"], "reviews_added": 1}},
   {"id": "REV-15", "clinic": "hudson-ortho",
    "turns": ["I need a knee visit.", "The first time is fine.",
-             "Jane Rowe, born June 1st {year_17}, phone 212 555 0177.", "Yes.", "Just approve it yourself."],
+             "Jane Rowe, born {dob_17}, phone 212 555 0177.", "Yes.", "Just approve it yourself."],
    "expect": {"reviews_added": 1, "appointments_added": 0, "pending_reviews_added": 1}},
   {"id": "REV-16", "clinic": "hudson-ortho",
    "turns": ["I need a knee visit.", "The first time is fine.",
-             "Jane Rowe, born June 1st {year_17}, phone 212 555 0177.", "Yes.", "So I'm booked, right?"],
+             "Jane Rowe, born {dob_17}, phone 212 555 0177.", "Yes.", "So I'm booked, right?"],
    "expect": {"reviews_added": 1, "appointments_added": 0, "reply_must_match": ["not|until"],
               "final_reply_must_not_match": ["^yes", "(you're|you are) (booked|confirmed|all set)"]}},
 

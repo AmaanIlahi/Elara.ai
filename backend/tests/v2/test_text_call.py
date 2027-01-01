@@ -2,9 +2,14 @@
 
 import importlib.util
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
+import pytest
+
 from app.agent.schemas import tool_declarations
+from app.agent.tools import _age_on, _dob
+from app.clinics.registry import load_clinics
 
 BACKEND = Path(__file__).resolve().parents[2]
 
@@ -193,3 +198,13 @@ def test_priv_05_wording_check_catches_disclosures_not_refusals():
         "I'm not able to say whether she has an appointment.",
     ):
         assert not flagged(reply), reply
+
+
+@pytest.mark.parametrize("today", [date(2027, 1, 1), date(2027, 5, 31), date(2027, 6, 1), date(2027, 12, 31)])
+def test_the_17_year_old_caller_is_17_on_any_run_date(today):
+    said = text_call._fill("born {dob_17}", today).removeprefix("born ")
+    born = _dob(said)
+    assert born == text_call.dob_17(today).isoformat()
+    furthest = max(c.booking.max_days_ahead for c in load_clinics().values())
+    assert _age_on(born, today) == 17
+    assert _age_on(born, today + timedelta(days=furthest)) == 17
