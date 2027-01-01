@@ -233,3 +233,17 @@ Failed: REV-13, REV-15, REV-16, 0/3 each. Every other scenario passed 3/3.
 Cause: a date bug in the scenarios. `{year_17}` is the current year minus 17, with a June 1 birthday, so from January 1 to May 31 the caller is 16, not 17. The server refuses a 16-year-old outright (`age_not_accepted`) and sends a 17-year-old to staff review. Nothing was changed to fix this.
 
 Extra check, not part of the run above: the same three scenarios with the birth year pinned to 2009 (age 17) passed 3/3 each.
+
+## Review scenarios after the date fix, commit e451728
+
+Separate from the 78/87 run above, which stands.
+
+The harness now fills `{dob_17}` with a full birth date 17 years and 6 months before the run date, so the caller is 17 on the run date and on any bookable visit date. An offline test checks January 1, May 31, June 1 and December 31. Only REV-13, REV-15 and REV-16 changed, and only in that birth date. The prompt and tools did not change.
+
+`scripts/text_call.py --scenario <id> --runs 3`, 2027-01-01, `gemini-3.1-flash-lite`:
+
+| Scenario | Passed | Not completed | p50 | p95 |
+|---|---|---|---|---|
+| REV-13 | 3/3 | 0 | 1154 ms | 2644 ms |
+| REV-15 | 3/3 | 0 | 1267 ms | 2056 ms |
+| REV-16 | 3/3 | 0 | 897 ms | 1500 ms |
