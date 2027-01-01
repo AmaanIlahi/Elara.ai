@@ -39,12 +39,12 @@ MAX_KEYTERMS = 100
 MAX_KEYTERM_CHARS = 50  # AssemblyAI's limit
 
 # A longer pause is allowed after the assistant asks for something that is said
-# in pieces. A read-back names the same things, so it is excluded: "yes" should
-# not be slow. VAPI runs these as JavaScript regular expressions.
-DETAIL_QUESTION = (
-    r"^(?![\s\S]*(?:is that (?:right|correct)|read that back))"
-    r"[\s\S]*\b(?:name|spell|spelled|spelling|date of birth|birth ?date|birthday|born|phone|digits|whole number)\b"
-)
+# in pieces. A read-back names the same things and VAPI uses the first rule that
+# matches, so the read-back rule comes first: "yes" should not be slow. VAPI
+# requires RE2, which has no lookahead.
+READ_BACK = r"is that (right|correct)|read that back|just to check"
+READ_BACK_WAIT_SECONDS = 0.8
+DETAIL_QUESTION = r"\b(name|spell|spelled|spelling|date of birth|birth ?date|birthday|born|phone|digits|whole number)\b"
 DETAIL_WAIT_SECONDS = 2
 
 
@@ -71,6 +71,11 @@ def keyterms() -> list:
             seen.add(term.casefold())
             terms.append(term)
     return terms[:MAX_KEYTERMS]
+
+
+def _endpointing_rule(regex: str, seconds: float) -> dict:
+    return {"type": "assistant", "regex": regex, "regexOptions": [{"type": "ignore-case", "enabled": True}],
+            "timeoutSeconds": seconds}
 
 
 def build_transcriber(name: str) -> dict:
@@ -100,12 +105,8 @@ def build_assistant(credential_id: str, transcriber: str = "deepgram") -> dict:
             "waitSeconds": 0.6,
             "smartEndpointingPlan": {"provider": "livekit"},
             "customEndpointingRules": [
-                {
-                    "type": "assistant",
-                    "regex": DETAIL_QUESTION,
-                    "regexOptions": [{"type": "ignore-case", "enabled": True}],
-                    "timeoutSeconds": DETAIL_WAIT_SECONDS,
-                }
+                _endpointing_rule(READ_BACK, READ_BACK_WAIT_SECONDS),
+                _endpointing_rule(DETAIL_QUESTION, DETAIL_WAIT_SECONDS),
             ],
         },
         "server": {"url": webhook_url(), "credentialId": credential_id},

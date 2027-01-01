@@ -70,18 +70,30 @@ def test_keyterms_stop_at_100(monkeypatch):
     assert len(sync_assistant.keyterms()) == 100
 
 
-def test_the_speaking_plan_waits_longer_after_a_detail_question():
+def _speaking_rules():
     plan = sync_assistant.build_assistant("cred-1")["startSpeakingPlan"]
     assert (plan["waitSeconds"], plan["smartEndpointingPlan"]) == (0.6, {"provider": "livekit"})
-    [rule] = plan["customEndpointingRules"]
-    assert (rule["type"], rule["timeoutSeconds"]) == ("assistant", 2)
-    asks = re.compile(rule["regex"], re.IGNORECASE)
+    return plan["customEndpointingRules"]
+
+
+def test_the_read_back_rule_comes_before_the_detail_rule():
+    rules = _speaking_rules()
+    assert [(r["type"], r["timeoutSeconds"]) for r in rules] == [("assistant", 0.8), ("assistant", 2)]
+    for rule in rules:
+        assert rule["regexOptions"] == [{"type": "ignore-case", "enabled": True}]
+        assert "(?" not in rule["regex"]  # RE2 rejects lookarounds
+
+
+def test_read_backs_and_detail_questions_match_the_right_rule():
+    read_back, detail = (re.compile(r["regex"], re.IGNORECASE) for r in _speaking_rules())
+    for said in ("Let me read that back: Jane Rowe, born March 4, phone number 2 1 2. Is that right?",
+                 "Your name is Jane Rowe. Is that correct?",
+                 "Just to check: cancel your visit with Dr. Sarah Chen?"):
+        assert read_back.search(said), said
     for question in ("May I have your first name?", "How do you spell that?", "What is your date of birth?",
-                     "And your phone number?", "I heard nine digits. Please say the whole number again."):
-        assert asks.search(question), question
-    for other in ("Which day would you like?", "Let me read that back: Jane Rowe, phone number 2 1 2. Is that right?",
-                  "Your name is Jane Rowe.\nIs that correct?"):
-        assert not asks.search(other), other
+                     "And your phone number?"):
+        assert detail.search(question) and not read_back.search(question), question
+    assert not read_back.search("Which day would you like?") and not detail.search("Which day would you like?")
 
 
 @pytest.mark.parametrize("name", ["deepgram", "assemblyai"])

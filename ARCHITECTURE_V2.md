@@ -235,13 +235,13 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 | `maxDurationSeconds` | 240 | Protects the credit; one detail per turn needs more time |
 | `transcriber` | Deepgram `nova-3`, `en`, `endpointing` 300, `numerals`, `keyterm` | Names and digits were misheard on the first real call |
 | `--transcriber assemblyai` | `assembly-ai`, `universal-3-6-pro`, same terms in `keytermsPrompt` | To compare the two on real calls |
-| `startSpeakingPlan` | `waitSeconds` 0.6, LiveKit smart endpointing, and a 2 second rule after a question asking for a name, spelling, date of birth or phone number | Callers pause while spelling or reading digits |
+| `startSpeakingPlan` | `waitSeconds` 0.6, LiveKit smart endpointing, and two rules on the assistant's last message, first match wins: 0.8 seconds after a read-back, then 2 seconds after a question asking for a name, spelling, date of birth or phone number. Both are RE2, which has no lookahead | Callers pause while spelling or reading digits |
 | `serverMessages` | `tool-calls`, `end-of-call-report` | Same as v1 |
 | `server.credentialId` | VAPI custom credential sending `X-Vapi-Secret` | Keeps the secret out of the assistant JSON |
 | recording | off | No need to keep audio |
 | model | `gemini-3.1-flash-lite` to start | Cheap. Move to `gemini-3.8-flash` if the scenario suite fails on it |
 
-**Keyterms.** At most 100, deduplicated, in this order: clinic names, doctor names, seed patient names, specialties, treated words. They are read when the script runs, so run it again after adding a clinic. The field names were checked against the types in `@vapi-ai/web` 3.1.1; VAPI has not yet accepted this request.
+**Keyterms.** At most 100, deduplicated, in this order: clinic names, doctor names, seed patient names, specialties, treated words. They are read when the script runs, so run it again after adding a clinic. The field names were checked against the types in `@vapi-ai/web` 3.1.1; VAPI rejected the first version's regex (it needs RE2); it has not yet accepted the current request.
 
 **Webhook parsing.** VAPI documents each tool call as `{"id", "type", "function": {"name", "arguments"}}`, where `arguments` can be an object or a JSON string. v1 reads `tool_call["name"]` and `tool_call["parameters"]`, which finds nothing in that shape and still returns 200. The v2 parser accepts both shapes and returns an error result for an unknown tool.
 
