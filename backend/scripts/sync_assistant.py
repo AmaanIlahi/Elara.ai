@@ -2,7 +2,7 @@
 
     python scripts/sync_assistant.py --dry-run   # print the request body, send nothing
     python scripts/sync_assistant.py             # create, or update VAPI_ASSISTANT_ID
-    python scripts/sync_assistant.py --transcriber assemblyai
+    python scripts/sync_assistant.py --transcriber deepgram    # the default is assemblyai
 
 Reads VAPI_API_KEY, VAPI_CREDENTIAL_ID, VAPI_ASSISTANT_ID and
 PUBLIC_BACKEND_BASE_URL from the environment or backend/.env. Prints the
@@ -88,7 +88,7 @@ def build_transcriber(name: str) -> dict:
     raise ValueError(f"unknown transcriber '{name}'")
 
 
-def build_assistant(credential_id: str, transcriber: str = "deepgram") -> dict:
+def build_assistant(credential_id: str, transcriber: str = "assemblyai") -> dict:
     return {
         "name": ASSISTANT_NAME,
         "firstMessage": FIRST_MESSAGE,
@@ -128,7 +128,7 @@ def _error_message(response) -> str:
 
 
 def sync(api_key: str, credential_id: str, assistant_id: str = None, client=None,
-         transcriber: str = "deepgram") -> str:
+         transcriber: str = "assemblyai") -> str:
     """Returns the assistant id. Raises RuntimeError with VAPI's message only."""
     body = build_assistant(credential_id, transcriber)
     headers = {"Authorization": f"Bearer {api_key}"}
@@ -152,7 +152,7 @@ def sync(api_key: str, credential_id: str, assistant_id: str = None, client=None
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true", help="print the request body and stop")
-    parser.add_argument("--transcriber", choices=TRANSCRIBERS, default="deepgram")
+    parser.add_argument("--transcriber", choices=TRANSCRIBERS, default="assemblyai")
     args = parser.parse_args(argv)
 
     if args.dry_run:

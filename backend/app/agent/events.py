@@ -39,9 +39,17 @@ def _initials(args) -> str:
     return "".join(f"{c}." for c in letters if c.isalpha())
 
 
-def summarize(tool: str, clinic_id: str, args, result: dict) -> str:
+def _from_caller_id(args, caller_first_name: Optional[str]) -> bool:
+    if not caller_first_name:
+        return False
+    first = getattr(args, "first_name", "").strip().casefold()
+    return getattr(args, "patient", "") == "caller" or first in ("", caller_first_name.casefold())
+
+
+def summarize(tool: str, clinic_id: str, args, result: dict, caller_first_name: Optional[str] = None) -> str:
     status = result.get("status")
-    who = _initials(args)
+    # Not even initials of the caller ID.
+    who = "" if _from_caller_id(args, caller_first_name) else _initials(args)
     suffix = f" for {who}" if who else ""
     if tool == "find_my_appointment":
         outcome = {"ok": "found", "no_match": "no match", "locked": "lookups locked"}.get(status, status)

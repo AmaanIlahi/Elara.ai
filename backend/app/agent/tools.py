@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.matching import (
+    clean_name,
     doctor_by_name,
     doctors_for_reason,
     parse_day,
@@ -52,6 +53,10 @@ MAX_TEXT = 300
 
 DOB_HELP = "Date of birth exactly as the caller said it, year included. Never change it."
 PHONE_HELP = "US phone number: only the digits the caller said. Never add, drop or guess one."
+OWN_PHONE_HELP = PHONE_HELP + " Leave empty to use the number they are calling from."
+NAME_HELP = " name. Leave empty if patient is caller and there is caller ID."
+PATIENT = {"enum": ["caller", "someone_else"]}
+PATIENT_HELP = "Whether the patient is the caller or someone else"
 
 
 class Args(BaseModel):
@@ -67,16 +72,24 @@ class FindSlotsArgs(Args):
 
 class PrepareBookingArgs(Args):
     slot_id: str = Field("", description="slot_id from find_slots")
-    first_name: str = Field("", description="Patient's first name")
-    last_name: str = Field("", description="Patient's last name")
+    patient: str = Field("", description=PATIENT_HELP, json_schema_extra=PATIENT)
+    first_name: str = Field("", description="Patient's first" + NAME_HELP)
+    last_name: str = Field("", description="Patient's last" + NAME_HELP)
     dob: str = Field("", description=DOB_HELP)
-    phone: str = Field("", description=PHONE_HELP)
+    phone: str = Field("", description=OWN_PHONE_HELP)
     reason: str = Field("", description="Reason for the visit")
 
 
 class IdentityArgs(Args):
     first_name: str = Field("", description="Patient's first name")
     last_name: str = Field("", description="Patient's last name")
+    dob: str = Field("", description=DOB_HELP)
+
+
+class FindAppointmentArgs(Args):
+    patient: str = Field("", description=PATIENT_HELP, json_schema_extra=PATIENT)
+    first_name: str = Field("", description="Patient's first" + NAME_HELP)
+    last_name: str = Field("", description="Patient's last" + NAME_HELP)
     dob: str = Field("", description=DOB_HELP)
 
 
@@ -95,8 +108,8 @@ class PatientDetailsArgs(IdentityArgs):
 
 
 class CallbackArgs(Args):
-    first_name: str = Field("", description="Caller's first name")
-    phone: str = Field("", description="Number to call back. " + PHONE_HELP)
+    first_name: str = Field("", description="Caller's first name. Leave empty if there is caller ID.")
+    phone: str = Field("", description="Number to call back. " + OWN_PHONE_HELP)
     reason: str = Field("", description="What they need, in one short sentence")
     topic: str = Field("", description="One or two words, for example billing")
 
@@ -149,13 +162,6 @@ def _unavailable() -> dict:
 
 def _emergency(message: str) -> dict:
     return _result("emergency", message)
-
-
-def _clean_name(value: str) -> Optional[str]:
-    name = " ".join((value or "").split())
-    if not name or len(name) > 60 or not all(c.isalpha() or c in " -'.\u2019" for c in name):
-        return None
-    return name
 
 
 _SPELLED = {" ": "space", "-": "hyphen", "'": "apostrophe", "\u2019": "apostrophe", ".": "period"}
@@ -230,6 +236,25 @@ def _other_slots(schedule, doctor_id: str) -> list:
     return [_slot_item(s) for s in schedule.open_slots(doctor_id=doctor_id)[:MAX_SLOTS]]
 
 
+def _patient_name(line: Line, args):
+    """(first, last, came from caller ID), or None when the model did not say who
+    the patient is on a line where that decides whose name is used.
+
+    For "caller" the caller ID wins over whatever name the model sends.
+    """
+    patient = args.patient.strip().lower()
+    has_caller_id = bool(line.caller_first_name)
+    if patient not in ("caller", "someone_else") and (patient or has_caller_id):
+        return None
+    if patient == "caller" and has_caller_id:
+        return line.caller_first_name, line.caller_last_name, True
+    return clean_name(args.first_name), clean_name(args.last_name), False
+
+
+def _ask_who() -> dict:
+    return _result("invalid", "Is this visit for you or for someone else?", fields=["patient"])
+
+
 # --- tools -------------------------------------------------------------------
 
 
@@ -291,9 +316,13 @@ def prepare_booking(store: ClinicStore, line: Line, args: PrepareBookingArgs) ->
         return _result("invalid", f"I can't take a booking on this call. {config.handoff}")
     schedule = schedule_for(store, config, line.visitor_id)
 
-    first, last = _clean_name(args.first_name), _clean_name(args.last_name)
+    who = _patient_name(line, args)
+    if who is None:
+        return _ask_who()
+    first, last, named_by_caller_id = who
     dob = _dob(args.dob)
-    phone = normalize_us_phone(spoken_phone(args.phone))
+    # A full number the caller gave replaces the one they are calling from.
+    phone = normalize_us_phone(spoken_phone(args.phone)) or line.caller_phone
     missing = [
         label
         for label, value in (("first name", first), ("last name", last), ("date of birth", dob), ("phone number", phone))
@@ -352,37 +381,51 @@ def prepare_booking(store: ClinicStore, line: Line, args: PrepareBookingArgs) ->
         review_reason,
     )
     approval = " The front desk has to approve this one." if review_reason else ""
+    # Only what was heard is spelled out: caller ID was never misheard.
+    spelled = "" if named_by_caller_id else (
+        f" First name spelled {_spelled(first)}. Last name spelled {_spelled(last)}."
+    )
+    if phone == line.caller_phone:
+        number = f"the number you're calling from, ending {phone[-4:]}"
+    else:
+        number = f"phone number {_grouped(phone)}"
     return _result(
         "read_back",
-        f"Let me read that back: {first} {last}. First name spelled {_spelled(first)}. "
-        f"Last name spelled {_spelled(last)}. Born {_spoken_date(dob)}, {slot.doctor_name} on "
-        f"{_when(slot.start_at)}, phone number {_grouped(phone)}.{approval} Is that right?",
+        f"Let me read that back: {first} {last}.{spelled} Born {_spoken_date(dob)}, {slot.doctor_name} on "
+        f"{_when(slot.start_at)}, {number}.{approval} Is that right?",
         draft_id=draft_id,
         needs_review=bool(review_reason),
     )
 
 
-def _no_match(line: Line, config: ClinicConfig) -> dict:
+def _no_match(line: Line, config: ClinicConfig, named_by_caller_id: bool) -> dict:
     # One wording for every miss, so it never says which detail was wrong.
-    follow_up = "Could you spell your last name for me?" if line.failed_lookups == 1 else config.handoff
+    again = "Could you spell your last name for me?"
+    if named_by_caller_id:
+        again = "If the visit is under a different name, tell me that name and spell it."
+    follow_up = again if line.failed_lookups == 1 else config.handoff
     return _result("no_match", f"I couldn't find an upcoming visit under those details. {follow_up}")
 
 
-def find_my_appointment(store: ClinicStore, line: Line, args: IdentityArgs) -> dict:
+def find_my_appointment(store: ClinicStore, line: Line, args: FindAppointmentArgs) -> dict:
     config = get_clinic(store.clinic_id)
     if line.failed_lookups >= MAX_FAILED_LOOKUPS:
         return _result("locked", f"I can't look up any more visits on this call. {config.handoff}")
+    who = _patient_name(line, args)
+    if who is None:
+        return _ask_who()
+    first, last, named_by_caller_id = who
     schedule = schedule_for(store, config, line.visitor_id)
     dob = _dob(args.dob)
     try:
-        patient = store.find_patient(args.first_name, args.last_name, dob) if dob else None
+        patient = store.find_patient(first or "", last or "", dob) if dob else None
         # Asked even without a patient, so an outage looks the same for everyone.
         visits = schedule.find(patient["id"] if patient else 0)
     except CalendarUnavailable:
         return _unavailable()
     if not visits:
         lines.record_failed_lookup(line)
-        return _no_match(line, config)
+        return _no_match(line, config, named_by_caller_id)
 
     lines.set_verified_patient(line, patient["id"])
     items = [{"doctor": _doctor_name(config, v["doctor_id"]), "when": _when(v["start_at"])} for v in visits]
@@ -552,14 +595,17 @@ def request_callback(store: ClinicStore, line: Line, args: CallbackArgs) -> dict
     urgent = emergency_message(args.reason, args.topic)
     if urgent:
         return _emergency(urgent)
-    first = _clean_name(args.first_name)
-    phone = normalize_us_phone(spoken_phone(args.phone))
+    first = clean_name(args.first_name) or line.caller_first_name
+    phone = normalize_us_phone(spoken_phone(args.phone)) or line.caller_phone
     if not first or not phone:
         return _result("invalid", "I need your first name and a 10-digit phone number.")
     reason_code = "calendar_offline" if calendar_is_offline(line.visitor_id, store.clinic_id) else "callback_requested"
     payload = {"first_name": first, "reason": args.reason[:MAX_TEXT], "topic": args.topic[:60]}
+    if line.caller_first_name and first.casefold() == line.caller_first_name.casefold():
+        payload["last_name"] = line.caller_last_name
     _file_review(store, line, "callback", reason_code, payload, phone)
-    return _result("sent_for_review", "I've asked the front desk to call you back at the number you gave.")
+    number = "on the number you're calling from" if phone == line.caller_phone else "at the number you gave"
+    return _result("sent_for_review", f"I've asked the front desk to call you back {number}.")
 
 
 _STOP = {
@@ -623,7 +669,7 @@ TOOLS = {
     "find_slots": (find_slots, "Look up open appointment times."),
     "prepare_booking": (
         prepare_booking,
-        "Call as soon as a time is chosen and you have name, date of birth and phone. Returns the sentence to read back. Writes nothing.",
+        "Call as soon as a time is chosen and you have the details. Returns the sentence to read back. Writes nothing.",
     ),
     "find_my_appointment": (
         find_my_appointment,

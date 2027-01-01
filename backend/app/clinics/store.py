@@ -79,7 +79,10 @@ CREATE TABLE IF NOT EXISTS lines (
     client_key TEXT,
     started_at TEXT NOT NULL,
     ended_at TEXT,
-    outcome TEXT
+    outcome TEXT,
+    caller_first_name TEXT,
+    caller_last_name TEXT,
+    caller_phone TEXT
 );
 CREATE TABLE IF NOT EXISTS faults (
     visitor_id TEXT NOT NULL,
@@ -216,14 +219,17 @@ class ClinicStore(Database):
 
 # Columns added after platform.db first shipped. CREATE TABLE IF NOT EXISTS leaves
 # an old table as it is, so they are added here. Existing rows read as null.
-_ADDED_METRICS = {
-    **{
-        f"{part}_latency_{p}_ms": "REAL"
-        for part in ("model", "voice", "transcriber", "endpointing")
-        for p in ("p50", "p95")
+_ADDED_COLUMNS = {
+    "call_metrics": {
+        **{
+            f"{part}_latency_{p}_ms": "REAL"
+            for part in ("model", "voice", "transcriber", "endpointing")
+            for p in ("p50", "p95")
+        },
+        "user_interruptions": "INTEGER",
+        "assistant_interruptions": "INTEGER",
     },
-    "user_interruptions": "INTEGER",
-    "assistant_interruptions": "INTEGER",
+    "lines": {"caller_first_name": "TEXT", "caller_last_name": "TEXT", "caller_phone": "TEXT"},
 }
 
 
@@ -232,12 +238,15 @@ class PlatformStore(Database):
 
     def __init__(self):
         super().__init__(Path(settings.data_dir) / "platform.db", PLATFORM_SCHEMA)
-        if self._missing_metrics():
+        if self._missing_columns():
             # Checked again under the write lock: another connection may add them first.
             with self.transaction():
-                for column, kind in self._missing_metrics().items():
-                    self.execute(f"ALTER TABLE call_metrics ADD COLUMN {column} {kind}")
+                for table, column, kind in self._missing_columns():
+                    self.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
-    def _missing_metrics(self) -> dict:
-        present = {row["name"] for row in self.all("PRAGMA table_info(call_metrics)")}
-        return {column: kind for column, kind in _ADDED_METRICS.items() if column not in present}
+    def _missing_columns(self) -> list:
+        missing = []
+        for table, columns in _ADDED_COLUMNS.items():
+            present = {row["name"] for row in self.all(f"PRAGMA table_info({table})")}
+            missing += [(table, column, kind) for column, kind in columns.items() if column not in present]
+        return missing

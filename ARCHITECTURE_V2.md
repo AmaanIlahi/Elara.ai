@@ -40,7 +40,7 @@ This list is our reading of public job posts, not something a company told us. P
 
 ```
 Browser (Next.js on Vercel)
-  |  1. POST /lines {clinic_id}  -> line_id + call variables
+  |  1. POST /lines {clinic_id, caller?}  -> line_id + call variables
   |  2. vapi.start(assistantId, {variableValues: {...variables, line_id}})
   |  5. GET /lines/{line_id}/events (SSE) -> side panel, line switching
   |
@@ -180,7 +180,7 @@ The first index prevents two callers taking one slot. The second fixes a v1 bug 
 
 | Table | Columns |
 |---|---|
-| `lines` | id, clinic_id, status, vapi_call_id, visitor_id, verified_patient_id, failed_lookups, client_key, started_at, ended_at, outcome |
+| `lines` | id, clinic_id, status, vapi_call_id, visitor_id, verified_patient_id, failed_lookups, client_key, started_at, ended_at, outcome, caller_first_name, caller_last_name, caller_phone |
 | `faults` | visitor_id, clinic_id, kind, created_at |
 | `call_metrics` | line_id, turns, seconds, cost, p50 and p95 for the turn, model, voice, transcriber and endpointing latency, turn latency average, user and assistant interruption counts |
 | `events` | id, line_id, clinic_id, kind, tool, status, summary, ms, created_at |
@@ -202,18 +202,18 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 | Tool | Arguments | Result statuses |
 |---|---|---|
 | `find_slots` | reason, day?, part_of_day?, doctor? | `ok` (max 3 slots), `review_only`, `none`, `not_treated_here`, `calendar_unavailable`, `emergency` |
-| `prepare_booking` | slot_id, first_name, last_name, dob, phone, reason | `read_back` + draft_id (with `needs_review` true or false), `slot_taken`, `invalid`, `age_not_accepted`, `already_booked`, `calendar_unavailable`, `emergency` |
-| `find_my_appointment` | first_name, last_name, dob | `ok`, `no_match`, `locked`, `calendar_unavailable` |
+| `prepare_booking` | slot_id, patient (`caller` or `someone_else`), first_name?, last_name?, dob, phone?, reason | `read_back` + draft_id (with `needs_review` true or false), `slot_taken`, `invalid`, `age_not_accepted`, `already_booked`, `calendar_unavailable`, `emergency` |
+| `find_my_appointment` | patient, first_name?, last_name?, dob | `ok`, `invalid`, `no_match`, `locked`, `calendar_unavailable` |
 | `prepare_change` | action (`reschedule` or `cancel`), slot_id?, doctor? | `read_back` + draft_id, `not_verified`, `slot_taken`, `which_visit`, `invalid`, `calendar_unavailable` |
 | `confirm` | draft_id | `done`, `sent_for_review`, `expired`, `too_soon`, `slot_taken`, `already_booked`, `calendar_unavailable` |
 | `get_patient_details` | first_name, last_name, dob, code? | `code_required`, `no_match`, `ok` (after extra A) |
-| `request_callback` | first_name, phone, reason, topic | `sent_for_review`, `invalid`, `emergency` |
+| `request_callback` | first_name?, phone?, reason, topic? | `sent_for_review`, `invalid`, `emergency` |
 | `suggest_clinic` | need | `ok` (public name and summary only), `none` |
 | `switch_line` | clinic_name | `switching`, `unknown_clinic`, `already_here` |
 
 - `prepare_change` needs a successful `find_my_appointment` on the same line. With two upcoming visits, `doctor` says which one; without it the answer is `which_visit`.
-- The `prepare_booking` read-back spells the first and last name letter by letter and gives the whole phone number in groups of single digits. Neither goes into events or logs. A number with fewer than 10 digits is `invalid`, and the answer says how many were heard. The server cannot tell if the model invented a digit: only the read-back and the caller can.
-- The agent collects details one per turn (first name, last name with spelling, date of birth, phone), lets spelled letters override the word it heard, and on a correction asks only for the wrong detail.
+- The `prepare_booking` read-back spells a spoken first and last name letter by letter and gives a spoken phone number in groups of single digits. A name or number from caller ID is not spelled or read in full. Neither goes into events or logs. A number with fewer than 10 digits is `invalid`, and the answer says how many were heard. The server cannot tell if the model invented a digit: only the read-back and the caller can.
+- The agent collects spoken details one per turn (first name, last name with spelling, date of birth, phone), asks for any one at most twice and then offers a callback, lets spelled letters override the word it heard, and on a correction asks only for the wrong detail.
 - `confirm` can answer `already_booked` when two lines prepared drafts for the same patient and doctor before either was confirmed.
 - `find_slots` and `prepare_booking` scan `reason` for emergency wording (chest pain or pressure, breathing trouble, stroke signs, heavy bleeding, self-harm), and so does `request_callback`. The patterns are in `agent/safety.py`; they match whole words and leave ordinary complaints alone. A list can't cover every wording, so the prompt also tells the agent to say 911 or 988 itself. On a hit they return `emergency` with 911 or 988 wording and book nothing. v1 answers "chest pain" with the office phone number.
 - `suggest_clinic` reads the public part of each config. It never opens a clinic database.
@@ -229,17 +229,24 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 
 "Where do I park?" needs no tool call. The brief is built from the clinic's public config, holds no patient data, and disappears with the call. A switch opens a new call with the new clinic's brief. Keep it short: the model reads all of it on every turn, so a longer brief means slower replies.
 
+**Caller ID (simulated).** Names, spelling and numbers were unreliable on real calls. The page has a "Calling as" box (first name, last name, phone) that stands in for what a phone line would know. It is kept in page state, sent with `POST /lines` (again on a switch), cleaned like tool arguments, and stored on the line only. It is erased when the line ends, or after 10 minutes if the line was never closed, and never logged or put in events, not even as initials. The model is given the first name and nothing else.
+
+- `patient: caller` uses the caller ID name and ignores any name the model sends. `someone_else` needs spoken names. With no caller ID, both use spoken names.
+- The phone is the caller ID number unless the caller gives a full 10-digit one. A shorter spoken number is dropped, and the read-back says which number will be used.
+- `request_callback` defaults to the caller ID name and phone.
+- The date of birth is always asked. **Caller ID proves nothing:** it is typed into the page. A lookup still needs an exact name and date of birth, which is the same bar as before.
+
 ## 8. Voice layer (VAPI)
 
-**One saved assistant for all clinics.** `scripts/sync_assistant.py` creates or updates it through VAPI's API. The prompt and first message use variables filled at call start: `{{clinic_name}}`, `{{greeting}}`, `{{clinic_brief}}`, `{{today}}`. `POST /lines` returns those values.
+**One saved assistant for all clinics.** `scripts/sync_assistant.py` creates or updates it through VAPI's API. The prompt and first message use variables filled at call start: `{{clinic_name}}`, `{{greeting}}`, `{{clinic_brief}}`, `{{today}}`, `{{caller_first_name}}`. `POST /lines` returns those values.
 
 **Assistant settings**
 
 | Setting | Value | Why |
 |---|---|---|
 | `maxDurationSeconds` | 240 | Protects the credit; one detail per turn needs more time |
-| `transcriber` | Deepgram `nova-3`, `en`, `endpointing` 300, `numerals`, `keyterm` | Names and digits were misheard on the first real call |
-| `--transcriber assemblyai` | `assembly-ai`, `universal-3-6-pro`, same terms in `keytermsPrompt` | To compare the two on real calls |
+| `transcriber` | `assembly-ai`, `universal-3-6-pro`, `en`, `keytermsPrompt` (default) | Names and digits were misheard on real calls |
+| `--transcriber deepgram` | `nova-3`, `en`, `endpointing` 300, `numerals`, same terms in `keyterm` | To compare the two on real calls |
 | `startSpeakingPlan` | `waitSeconds` 0.6, LiveKit smart endpointing, and two rules on the assistant's last message, first match wins: 0.8 seconds after a read-back, then 2 seconds after a question asking for a name, spelling, date of birth or phone number. Both are RE2, which has no lookahead | Callers pause while spelling or reading digits |
 | `serverMessages` | `tool-calls`, `end-of-call-report` | Same as v1 |
 | `server.credentialId` | VAPI custom credential sending `X-Vapi-Secret` | Keeps the secret out of the assistant JSON |

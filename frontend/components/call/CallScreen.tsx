@@ -4,10 +4,17 @@ import Link from "next/link";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Clinic, fetchClinics } from "@/lib/api";
 import { checkMicrophone, ringTone } from "@/lib/audio";
+import { CallerId, DEFAULT_CALLER, callerError } from "@/lib/caller";
 import { LineController, LineStatus } from "@/lib/line";
 
 const PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPI_PUBLIC_KEY ?? "";
 const ASSISTANT_ID = process.env.NEXT_PUBLIC_VAPI_ASSISTANT_ID ?? "";
+
+const CALLER_FIELDS: { key: keyof CallerId; label: string; type: string }[] = [
+  { key: "first_name", label: "First name", type: "text" },
+  { key: "last_name", label: "Last name", type: "text" },
+  { key: "phone", label: "Phone", type: "tel" },
+];
 
 const STATUS_LABEL: Record<LineStatus, string> = {
   idle: "Not on a call",
@@ -58,6 +65,8 @@ export default function CallScreen() {
   const [clinics, setClinics] = useState<Clinic[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [waking, setWaking] = useState(false);
+  const [caller, setCaller] = useState<CallerId>(DEFAULT_CALLER);
+  const callerProblem = callerError(caller);
 
   const load = useCallback(
     () =>
@@ -117,6 +126,33 @@ export default function CallScreen() {
 
       {!clinics && !loadError && <p className="text-sm">Loading clinics…</p>}
 
+      <fieldset className="space-y-2 rounded border border-slate-300 p-4" disabled={busy}>
+        <legend className="px-1 font-semibold">Calling as</legend>
+        <p className="text-sm">
+          This stands in for caller ID, which a real phone line would provide. Use made-up details.
+        </p>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {CALLER_FIELDS.map((field) => (
+            <label key={field.key} className="text-sm">
+              {field.label}
+              <input
+                type={field.type}
+                autoComplete="off"
+                maxLength={60}
+                value={caller[field.key]}
+                onChange={(event) => setCaller({ ...caller, [field.key]: event.target.value })}
+                className="mt-1 block w-full rounded border border-slate-400 px-2 py-1 disabled:opacity-40"
+              />
+            </label>
+          ))}
+        </div>
+        {callerProblem && (
+          <p role="alert" className="text-sm">
+            {callerProblem}
+          </p>
+        )}
+      </fieldset>
+
       <ul className="grid gap-3 sm:grid-cols-2">
         {clinics?.map((clinic) => (
           <li key={clinic.id} className="rounded border border-slate-300 p-4">
@@ -125,8 +161,8 @@ export default function CallScreen() {
             <button
               type="button"
               className="mt-3 rounded border border-slate-400 px-3 py-1 text-sm disabled:opacity-40"
-              disabled={busy}
-              onClick={() => void controller.call(clinic.id, clinic.name)}
+              disabled={busy || callerProblem !== null}
+              onClick={() => void controller.call(clinic.id, clinic.name, caller)}
             >
               Call {clinic.name}
             </button>

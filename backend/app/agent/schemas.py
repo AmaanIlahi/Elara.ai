@@ -15,17 +15,25 @@ def _parameters(model) -> dict:
         spec = {"type": "string", "description": field.description or name}
         spec.update(field.json_schema_extra or {})
         properties[name] = spec
-    required = [name for name in properties if name not in OPTIONAL]
+    required = list(properties)
     return {"type": "object", "properties": properties, "required": required}
 
 
 OPTIONAL = {"day", "part_of_day", "doctor", "code", "topic"}
+# Filled from caller ID when left out.
+OPTIONAL_FOR = {
+    "prepare_booking": {"first_name", "last_name", "phone"},
+    "find_my_appointment": {"first_name", "last_name"},
+    "request_callback": {"first_name", "phone"},
+}
 
 
 def tool_declarations() -> list:
     declarations = []
     for name, (function, description) in TOOLS.items():
         parameters = _parameters(args_model(function))
+        skip = OPTIONAL | OPTIONAL_FOR.get(name, set())
+        parameters["required"] = [p for p in parameters["required"] if p not in skip]
         if name == "prepare_change":
             parameters["required"] = ["action"]
         declarations.append({"name": name, "description": description, "parameters": parameters})

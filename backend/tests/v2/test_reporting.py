@@ -120,3 +120,19 @@ def test_last_calls_shows_numbers_and_nothing_private(open_call):
         assert shown in newest, shown
     for private in ("Jane", "Rowe", "2125550177", "0177", "PRIVATE", *[c.line_id for c in lines]):
         assert private not in text
+
+
+def test_an_old_lines_table_gains_the_caller_columns(temp_data_dir):
+    temp_data_dir.mkdir(parents=True, exist_ok=True)
+    old = sqlite3.connect(temp_data_dir / "platform.db")
+    old.execute(
+        "CREATE TABLE lines (id TEXT PRIMARY KEY, clinic_id TEXT NOT NULL, status TEXT NOT NULL, vapi_call_id TEXT, "
+        "visitor_id TEXT NOT NULL, verified_patient_id INTEGER, failed_lookups INTEGER NOT NULL DEFAULT 0, "
+        "client_key TEXT, started_at TEXT NOT NULL, ended_at TEXT, outcome TEXT)"
+    )
+    old.execute("INSERT INTO lines (id, clinic_id, status, visitor_id, started_at) VALUES ('l', 'c', 'ended', 'v', 't')")
+    old.commit()
+    old.close()
+    with PlatformStore() as platform:
+        [row] = platform.all("SELECT * FROM lines")
+    assert (row["id"], row["caller_phone"]) == ("l", None)

@@ -45,8 +45,12 @@ def test_assistant_settings_match_section_8():
     assert "s3cret" not in text
 
 
-def test_the_default_transcriber_is_deepgram_with_keyterms():
-    transcriber = sync_assistant.build_assistant("cred-1")["transcriber"]
+def test_assemblyai_is_the_default_transcriber():
+    assert sync_assistant.build_assistant("cred-1")["transcriber"]["provider"] == "assembly-ai"
+
+
+def test_deepgram_with_keyterms():
+    transcriber = sync_assistant.build_assistant("cred-1", "deepgram")["transcriber"]
     terms = transcriber.pop("keyterm")
     assert transcriber == {"provider": "deepgram", "model": "nova-3", "language": "en", "endpointing": 300,
                            "numerals": True}

@@ -55,6 +55,14 @@ def doctor_by_name(config: ClinicConfig, name: str) -> list:
     return [d for d in config.doctors if d.id == name or said <= set(words(d.name))]
 
 
+def clean_name(value: str) -> Optional[str]:
+    """A name fit to store and speak, or None. Braces and digits never pass."""
+    name = " ".join((value or "").split())
+    if not name or len(name) > 60 or not all(c.isalpha() or c in " -'.\u2019" for c in name):
+        return None
+    return name
+
+
 def parse_day(text: str, today: date) -> Tuple[bool, Optional[Callable[[date], bool]]]:
     """(understood, filter). An empty string is understood and filters nothing."""
     said = words(text)

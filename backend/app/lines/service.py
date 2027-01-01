@@ -8,14 +8,12 @@ from typing import Optional
 from app.clinics import clock
 from app.clinics.brief import build_brief
 from app.clinics.config import ClinicConfig
-from app.clinics.maintenance import delete_old_platform_data, refresh_clinic
+from app.clinics.maintenance import MAX_LINE_AGE, delete_old_platform_data, refresh_clinic
 from app.clinics.store import ClinicStore, PlatformStore
+from app.lines.caller import CallerId
 from app.lines.models import Line
 
 DAILY_LINE_CAP = 60
-# Calls are capped at 180 s by the assistant. A line still open after this was
-# never closed properly, and no tool may run on it.
-MAX_LINE_AGE = timedelta(minutes=10)
 
 
 class LineCapReached(Exception):
@@ -27,17 +25,19 @@ def spoken_today(config: ClinicConfig) -> str:
     return f"{today.strftime('%A')}, {today.strftime('%B')} {today.day}, {today.year}"
 
 
-def line_variables(config: ClinicConfig) -> dict:
-    """What fills the assistant's {{variables}}. Public config only."""
+def line_variables(config: ClinicConfig, caller_first_name: str = "") -> dict:
+    """What fills the assistant's {{variables}}. Public config, and of the caller ID
+    only the first name."""
     return {
         "clinic_name": config.name,
         "greeting": config.greeting,
         "clinic_brief": build_brief(config),
         "today": spoken_today(config),
+        "caller_first_name": caller_first_name,
     }
 
 
-def open_line(config: ClinicConfig, visitor_id: str, client: str) -> Line:
+def open_line(config: ClinicConfig, visitor_id: str, client: str, caller: Optional[CallerId] = None) -> Line:
     with PlatformStore() as platform:
         delete_old_platform_data(platform)
         with platform.transaction():
@@ -51,11 +51,15 @@ def open_line(config: ClinicConfig, visitor_id: str, client: str) -> Line:
                 clinic_id=config.id,
                 visitor_id=visitor_id,
                 started_at=clock.stamp(clock.utcnow()),
+                caller_first_name=caller.first_name if caller else None,
+                caller_last_name=caller.last_name if caller else None,
+                caller_phone=caller.phone if caller else None,
             )
             platform.execute(
-                "INSERT INTO lines (id, clinic_id, status, visitor_id, client_key, started_at) "
-                "VALUES (?, ?, 'active', ?, ?, ?)",
-                (line.id, line.clinic_id, visitor_id, hashlib.sha256(client.encode()).hexdigest()[:16], line.started_at),
+                "INSERT INTO lines (id, clinic_id, status, visitor_id, client_key, started_at, "
+                "caller_first_name, caller_last_name, caller_phone) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?)",
+                (line.id, line.clinic_id, visitor_id, hashlib.sha256(client.encode()).hexdigest()[:16], line.started_at,
+                 line.caller_first_name, line.caller_last_name, line.caller_phone),
             )
     with ClinicStore(config.id) as store:
         refresh_clinic(store, config)
@@ -93,7 +97,7 @@ _REPLACEABLE = ("browser_hangup", "ended")
 
 
 def end_line(line_id: str, outcome: Optional[str] = None, reason: Optional[str] = None) -> bool:
-    """Close a line: drop its drafts and verification. Bookings and reviews stay.
+    """Close a line: drop its drafts, verification and caller ID. Bookings and reviews stay.
 
     Safe to call twice. Returns False if there is no such line. The first outcome
     wins, except that reason (VAPI's endedReason) also replaces a placeholder.
@@ -104,6 +108,7 @@ def end_line(line_id: str, outcome: Optional[str] = None, reason: Optional[str] 
             return False
         platform.execute(
             "UPDATE lines SET status = 'ended', verified_patient_id = NULL, "
+            "caller_first_name = NULL, caller_last_name = NULL, caller_phone = NULL, "
             "ended_at = COALESCE(ended_at, ?), outcome = CASE "
             "WHEN ? IS NOT NULL AND (outcome IS NULL OR outcome IN (?, ?)) THEN ? "
             "ELSE COALESCE(outcome, ?) END WHERE id = ?",

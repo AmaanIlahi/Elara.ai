@@ -1,3 +1,5 @@
+import type { CallerId } from "./caller";
+
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
@@ -289,9 +291,10 @@ export async function fetchClinics(options: RequestOptions = {}): Promise<Clinic
 
 export async function openLine(
   clinicId: string,
-  options: RequestOptions = {}
+  options: RequestOptions = {},
+  caller?: CallerId
 ): Promise<OpenedLine> {
-  const init = jsonPost({ clinic_id: clinicId });
+  const init = jsonPost({ clinic_id: clinicId, caller });
   init.headers = { ...(init.headers as Record<string, string>), ...visitorHeaders() };
   const response = await apiFetch(`${API_BASE_URL}/api/v1/lines`, init, options);
   const line = await parseOrThrow<OpenedLine>(response);

@@ -72,7 +72,8 @@ def run_tool_calls(line_id: Optional[str], calls: List[dict], batch_id: Optional
                     result = dict(FAILED)
             ms = round((time.perf_counter() - started) * 1000)
             tool = name if known else "unknown"
-            summary = events.summarize(tool, first.clinic_id, args, result)
+            caller = line.caller_first_name if line else None
+            summary = events.summarize(tool, first.clinic_id, args, result, caller)
             events.record(line_id, first.clinic_id, "tool", tool, result["status"], summary, ms)
             if result["status"] == "switching":
                 events.record(line_id, first.clinic_id, "switch", status="switching", summary=result["to"])

@@ -31,7 +31,7 @@ def test_clinic_list_is_public_fields_only(client):
 def test_open_line_returns_variables_and_visitor(client):
     body = _open(client).json()
     assert len(body["line_id"]) == 32
-    assert set(body["variables"]) == {"clinic_name", "greeting", "clinic_brief", "today"}
+    assert set(body["variables"]) == {"clinic_name", "greeting", "clinic_brief", "today", "caller_first_name"}
     assert body["variables"]["today"] == "Tuesday, January 5, 2027"
     again = _open(client, **{"X-Visitor-Id": body["visitor_id"]}).json()
     assert again["visitor_id"] == body["visitor_id"]

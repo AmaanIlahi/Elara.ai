@@ -12,6 +12,7 @@ import {
   lineEventsUrl,
   openLine,
 } from "./api";
+import type { CallerId } from "./caller";
 
 export type LineStatus = "idle" | "ringing" | "live" | "switching" | "ended" | "error";
 
@@ -110,6 +111,8 @@ export class LineController {
   private voice: VoiceClient | null = null;
   private stream: EventStream | null = null;
   private lineId: string | null = null;
+  // Sent with every line this call opens, including after a switch.
+  private caller: CallerId | undefined;
   private pendingSwitch: { to: string; agentSpoke: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
   // Resolves once the previous voice client has shut down.
   private closing: Promise<void> = Promise.resolve();
@@ -146,8 +149,9 @@ export class LineController {
     return ["ringing", "live", "switching"].includes(this.state.status);
   }
 
-  async call(clinicId: string, clinicName: string): Promise<void> {
+  async call(clinicId: string, clinicName: string, caller?: CallerId): Promise<void> {
     if (this.busy) return;
+    this.caller = caller && { ...caller };
     await this.dial(clinicId, clinicName, null);
   }
 
@@ -170,11 +174,15 @@ export class LineController {
 
     let line: OpenedLine;
     try {
-      line = await this.deps.openLine(clinicId, {
-        onSlow: () => {
-          if (!stale()) this.set({ waking: true });
+      line = await this.deps.openLine(
+        clinicId,
+        {
+          onSlow: () => {
+            if (!stale()) this.set({ waking: true });
+          },
         },
-      });
+        this.caller
+      );
     } catch (error) {
       if (!stale()) this.fail(openLineMessage(error));
       return;

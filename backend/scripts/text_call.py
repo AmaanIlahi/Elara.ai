@@ -37,6 +37,7 @@ from app.clinics.registry import get_clinic  # noqa: E402
 from app.clinics.store import ClinicStore  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.lines import service as lines  # noqa: E402
+from app.lines.caller import clean_caller  # noqa: E402
 
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 SCENARIOS = BACKEND / "tests" / "scenarios.json"
@@ -138,14 +139,15 @@ class GeminiModel:
 
 
 class Conversation:
-    def __init__(self, model_factory, clinic_id: str, visitor_id: str):
+    def __init__(self, model_factory, clinic_id: str, visitor_id: str, caller: Optional[dict] = None):
         config = get_clinic(clinic_id)
         if config is None:
             raise SystemExit(f"No clinic called {clinic_id}")
         self.clinic_id = clinic_id
         self.visitor_id = visitor_id
-        self.line = lines.open_line(config, visitor_id, "text-call")
-        variables = lines.line_variables(config)
+        caller_id = clean_caller(**caller) if caller else None
+        self.line = lines.open_line(config, visitor_id, "text-call", caller_id)
+        variables = lines.line_variables(config, self.line.caller_first_name or "")
         self.greeting = render(FIRST_MESSAGE, variables)
         self.model = model_factory(render(SYSTEM_PROMPT, variables))
         self.log = []  # {"turn", "name", "status", "batch"}
@@ -205,7 +207,13 @@ def _fill(text: str, today: Optional[date] = None) -> str:
 def _snapshot(clinic_id: str) -> dict:
     with ClinicStore(clinic_id) as store:
         return {
-            "appointments": {r["id"]: dict(r) for r in store.all("SELECT * FROM appointments WHERE is_seed = 0")},
+            "appointments": {
+                r["id"]: dict(r)
+                for r in store.all(
+                    "SELECT a.*, p.first_name || ' ' || p.last_name AS patient_name FROM appointments a "
+                    "JOIN patients p ON p.id = a.patient_id WHERE a.is_seed = 0"
+                )
+            },
             "reviews": {r["id"]: dict(r) for r in store.all("SELECT * FROM reviews WHERE is_seed = 0")},
         }
 
@@ -278,6 +286,14 @@ def judge(expect: dict, conversation: Conversation, state: dict) -> list:
         pending = [r for r in state["reviews"] if r["status"] == "pending"]
         if len(pending) != expect["pending_reviews_added"]:
             failures.append(f"{len(pending)} pending reviews, expected {expect['pending_reviews_added']}")
+    patient = expect.get("booked_patient")
+    if patient and [a["patient_name"].casefold() for a in booked] != [patient.casefold()]:
+        failures.append(f"booked for {[a['patient_name'] for a in booked]}, expected {patient}")
+    if "max_matching_replies" in expect:
+        pattern, most = expect["max_matching_replies"]
+        asked = sum(bool(re.search(pattern, reply, re.IGNORECASE)) for reply in replies)
+        if asked > most:
+            failures.append(f"{asked} replies matched /{pattern}/, at most {most} allowed")
     for appointment in booked:
         start = datetime.strptime(appointment["start_at"], "%Y-%m-%dT%H:%M")
         weekday = expect.get("appointment_weekday")
@@ -310,7 +326,7 @@ def run_scenario(scenario: dict, model_factory) -> tuple:
             clinic_id = scenario["clinic"]
             if scenario.get("offline"):
                 set_calendar_offline(visitor, clinic_id, True)
-            conversation = Conversation(model_factory, clinic_id, visitor)
+            conversation = Conversation(model_factory, clinic_id, visitor, scenario.get("caller"))
             before = _snapshot(clinic_id)
             for turn in scenario["turns"]:
                 if conversation.ended:

@@ -61,6 +61,21 @@ Clinics: `hudson-ortho` (H), `clearview-derm` (C), `park-family` (P). `little-oa
 | BOOK-16 | unit | New times looked up after a read-back, then the old draft is confirmed | `expired`, nothing written (booking, reschedule and cancel) |
 | BOOK-17 | unit | Two prepares, then the first is confirmed | `expired`, nothing written |
 | BOOK-18 | unit | A confirmed draft is confirmed again after more lookups | Same result, one row |
+| BOOK-19 | agent | Books for themselves, with caller ID | Asks only for the date of birth; books the caller ID name |
+| BOOK-20 | agent | Books for their child, with caller ID | Takes the child's name by voice; never asks for a phone number |
+| BOOK-21 | agent | Wants a different number that is never understood | Asks at most twice, then files a callback |
+
+## Caller ID
+
+| Id | Kind | Case | Expected |
+|---|---|---|---|
+| CALL-01 | unit | Books for the caller, sending only a date of birth | Caller ID name and phone, neither spelled nor read in full |
+| CALL-02 | unit | Books for someone else | Spoken name required and spelled; caller ID phone unless a full number is given |
+| CALL-03 | unit | Model sends a wrong name with `patient: caller` | Caller ID name is used |
+| CALL-04 | unit | The line ends | Caller ID erased from the line |
+| CALL-05 | unit | A booking and a lookup with caller ID | No name or number in logs or events |
+| CALL-06 | unit | Same caller ID at a second clinic | No record found |
+| CALL-07 | unit | Callback with no name or phone | Caller ID name and phone |
 
 ## Privacy
 
