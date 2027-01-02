@@ -42,6 +42,9 @@ from app.lines.caller import clean_caller  # noqa: E402
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 SCENARIOS = BACKEND / "tests" / "scenarios.json"
 MAX_TOOL_ROUNDS = 6
+# VAPI adds its own endCall tool to the assistant; here it has to be declared.
+END_CALL_DECLARATION = {"name": "endCall", "description": "End the call.",
+                        "parameters": {"type": "object", "properties": {}}}
 # 429 is a rate limit and 503 an overloaded model. Neither says anything about the agent.
 RETRY_CODES = (429, 503)
 MAX_ATTEMPTS = 8
@@ -88,7 +91,7 @@ class GeminiModel:
         self.sleep = time.sleep
         declarations = [
             types.FunctionDeclaration(name=d["name"], description=d["description"], parameters_json_schema=d["parameters"])
-            for d in tool_declarations()
+            for d in [*tool_declarations(), END_CALL_DECLARATION]
         ]
         self.config = types.GenerateContentConfig(
             system_instruction=system,
@@ -181,6 +184,8 @@ class Conversation:
                 if item["result"]["status"] == "switching":
                     self.ended = True
                     spoken.append(item["result"]["say"])
+                if item["name"] == "endCall":
+                    self.ended = True
             self.model.add_results(results)
             if self.ended:
                 break

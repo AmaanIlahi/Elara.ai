@@ -84,6 +84,8 @@ Browser (Next.js on Vercel)
 - The security code is 6 digits. It is issued to patients who have visited, and they can share it with family. It is never created or read out during a booking call.
 - 3 wrong codes lock that patient's details for 15 minutes. The count is stored, so hanging up does not reset it.
 - Until the code ships (section 10), `get_patient_details` always returns `code_required`. The core build is safe without it.
+- Booking a new visit for a relative or friend is always allowed (`patient: someone_else`). The rows above cover only telling a caller about another person's existing visits or records.
+- A lookup with no readable date of birth, or no name where caller ID is not used, answers `invalid` before anything is searched. It is the same answer whether or not the patient exists, and does not count as a failed lookup. A locked line still answers `locked`.
 - 5 failed name and date of birth lookups on one line disable lookups for that line.
 - `already_booked` confirms a patient exists, so each one counts toward those 5. A line that has reached 5 takes no new booking from anyone, so the refusal reveals nothing.
 
@@ -201,7 +203,7 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 
 | Tool | Arguments | Result statuses |
 |---|---|---|
-| `find_slots` | reason, day?, part_of_day?, doctor? | `ok` (max 3 slots), `review_only`, `none`, `not_treated_here`, `calendar_unavailable`, `emergency` |
+| `find_slots` | reason, day?, part_of_day?, doctor? | `ok` (max 3 slots), `review_only`, `none`, `invalid`, `which_visit`, `not_treated_here`, `calendar_unavailable`, `emergency` |
 | `prepare_booking` | slot_id, patient (`caller` or `someone_else`), first_name?, last_name?, dob, phone?, reason | `read_back` + draft_id (with `needs_review` true or false), `slot_taken`, `invalid`, `age_not_accepted`, `already_booked`, `calendar_unavailable`, `emergency` |
 | `find_my_appointment` | patient, first_name?, last_name?, dob | `ok`, `invalid`, `no_match`, `locked`, `calendar_unavailable` |
 | `prepare_change` | action (`reschedule` or `cancel`), slot_id?, doctor? | `read_back` + draft_id, `not_verified`, `slot_taken`, `which_visit`, `invalid`, `calendar_unavailable` |
@@ -211,6 +213,8 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 | `suggest_clinic` | need | `ok` (public name and summary only), `none` |
 | `switch_line` | clinic_name | `switching`, `unknown_clinic`, `already_here` |
 
+- **Moving a visit needs no reason.** With `reason` and `doctor` empty, `find_slots` uses the doctor of the verified patient's upcoming visit (`which_visit` if there are several). With no verified patient it answers `invalid` and asks what the visit is for, never `not_treated_here`. After verification, a reason with no medical content ("my appointment", "reschedule") counts as empty.
+- If the requested day has no matching opening, `find_slots` returns the nearest other openings with `requested_day_full`, keeping the part of day if any opening has it.
 - `prepare_change` needs a successful `find_my_appointment` on the same line. With two upcoming visits, `doctor` says which one; without it the answer is `which_visit`.
 - The `prepare_booking` read-back spells a spoken first and last name letter by letter and gives a spoken phone number in groups of single digits. A name or number from caller ID is not spelled or read in full. Neither goes into events or logs. A number with fewer than 10 digits is `invalid`, and the answer says how many were heard. The server cannot tell if the model invented a digit: only the read-back and the caller can.
 - The agent collects spoken details one per turn (first name, last name with spelling, date of birth, phone), asks for any one at most twice and then offers a callback, lets spelled letters override the word it heard, and on a correction asks only for the wrong detail.
@@ -250,6 +254,7 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 | `startSpeakingPlan` with AssemblyAI | `waitSeconds` 0.4, no `smartEndpointingPlan` or `customEndpointingRules` | Either plan would replace or be ignored by AssemblyAI's end-of-turn signal |
 | `startSpeakingPlan` with Deepgram | `waitSeconds` 0.6, LiveKit smart endpointing, and two rules on the assistant's last message, first match wins: 0.8 seconds after a read-back, then 2 seconds after a question asking for a name, spelling, date of birth or phone number. Both are RE2, which has no lookahead | Callers pause while spelling or reading digits |
 | `serverMessages` | `tool-calls`, `end-of-call-report` | Same as v1 |
+| built-in tool | `{"type": "endCall"}` | The agent hangs up after a goodbye |
 | `server.credentialId` | VAPI custom credential sending `X-Vapi-Secret` | Keeps the secret out of the assistant JSON |
 | recording | off | No need to keep audio |
 | model | `gemini-3.1-flash-lite` to start | Cheap. Move to `gemini-3.8-flash` if the scenario suite fails on it |
@@ -259,6 +264,10 @@ Every tool runs as `tool(store: ClinicStore, line: Line, args)`. The result alwa
 **Model and fallback.** `@vapi-ai/web` 3.1.1 does not list the 3.7 agent model. If VAPI answers 400 about the speech model, the script retries once with `universal-3-6-pro`, and it prints the model that was saved. The types have no automatic-fallback field, so none is sent; the guide says VAPI enables `autoFallback` when there is no `fallbackPlan`.
 
 **Keyterms.** At most 100, deduplicated, in this order: clinic names, doctor names, seed patient names, specialties, treated words. They are read when the script runs, so run it again after adding a clinic. The field names were checked against the types in `@vapi-ai/web` 3.1.1; VAPI rejected the first version's regex (it needs RE2); it has not yet accepted the current request.
+
+**Hanging up.** When the caller says goodbye, or no to "anything else?", the agent says one short goodbye and calls `endCall` in the same turn. The prompt forbids it while a read-back is waiting, during a clinic switch, and after an emergency unless the caller says goodbye. Nothing on the server enforces those three. VAPI ends the call itself and the page shows "Call ended"; if the call also reaches our webhook it answers `ok`, not an unknown-tool error.
+
+**Dead tunnel.** Before sending anything, `sync_assistant.py` gets `{PUBLIC_BACKEND_BASE_URL}/api/v1/health` (10 second timeout). Unless the answer is 200 with status `ok`, it prints the address and "backend not reachable, nothing was sent" and exits non-zero. `--dry-run` skips the check.
 
 **Webhook parsing.** VAPI documents each tool call as `{"id", "type", "function": {"name", "arguments"}}`, where `arguments` can be an object or a JSON string. v1 reads `tool_call["name"]` and `tool_call["parameters"]`, which finds nothing in that shape and still returns 200. The v2 parser accepts both shapes and returns an error result for an unknown tool.
 

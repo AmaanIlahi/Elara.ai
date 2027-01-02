@@ -5,7 +5,7 @@
   "timezone": "America/New_York",
   "address": "88 Sample Avenue, New York, NY 10016",
   "phone": "(212) 555-0121",
-  "greeting": "Thanks for calling Clearview Dermatology. How can I help?",
+  "greeting": "Thanks for calling Clearview Dermatology. How can I help you today?",
   "hours": {
     "mon": [
       "09:00",

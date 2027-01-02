@@ -5,7 +5,7 @@
   "timezone": "America/New_York",
   "address": "310 Example Road, Brooklyn, NY 11215",
   "phone": "(718) 555-0133",
-  "greeting": "Thanks for calling Park Family Practice. How can I help?",
+  "greeting": "Thanks for calling Park Family Practice. How can I help you today?",
   "hours": {
     "mon": [
       "09:00",

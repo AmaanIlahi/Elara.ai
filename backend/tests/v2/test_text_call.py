@@ -91,7 +91,7 @@ def test_a_wrong_expectation_fails_with_reasons():
 def test_declarations_build_as_gemini_types():
     model = text_call.GeminiModel(client=None, model="m", system="s")
     names = [d.name for d in model.config.tools[0].function_declarations]
-    assert names == [d["name"] for d in tool_declarations()]
+    assert names == [d["name"] for d in tool_declarations()] + ["endCall"]
 
 
 def test_the_gemini_reply_is_split_into_speech_and_calls():

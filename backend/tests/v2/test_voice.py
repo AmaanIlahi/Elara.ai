@@ -37,7 +37,7 @@ def test_assistant_settings_match_section_8():
     assert body["server"] == {"url": "https://backend.example/api/v1/lines/webhook", "credentialId": "cred-1"}
     assert body["artifactPlan"] == {"recordingEnabled": False}
     assert (body["model"]["provider"], body["model"]["model"]) == ("google", "gemini-3.1-flash-lite")
-    assert len(body["model"]["tools"]) == 9
+    assert len(body["model"]["tools"]) == 10  # nine of ours and VAPI's endCall
     assert all("server" not in tool for tool in body["model"]["tools"])
     text = json.dumps(body)
     for variable in ("{{clinic_name}}", "{{greeting}}", "{{clinic_brief}}", "{{today}}"):
@@ -188,6 +188,7 @@ def test_main_prints_the_saved_model(capsys, monkeypatch):
     monkeypatch.setattr(settings, "vapi_api_key", "k")
     monkeypatch.setattr(settings, "vapi_credential_id", "cred-1")
     monkeypatch.setattr(sync_assistant, "sync", lambda *a, **k: ("asst-1", "universal-3-6-pro"))
+    monkeypatch.setattr(sync_assistant, "backend_reachable", lambda: True)
     assert sync_assistant.main([]) == 0
     assert "transcriber model: universal-3-6-pro" in capsys.readouterr().out
 

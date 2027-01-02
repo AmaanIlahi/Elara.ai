@@ -5,7 +5,8 @@
     python scripts/sync_assistant.py --transcriber deepgram    # the default is assemblyai
 
 Reads VAPI_API_KEY, VAPI_CREDENTIAL_ID, VAPI_ASSISTANT_ID and
-PUBLIC_BACKEND_BASE_URL from the environment or backend/.env. Prints the
+PUBLIC_BACKEND_BASE_URL from the environment or backend/.env. Nothing is sent
+unless that address answers its health check. Prints the
 assistant id and never a secret. The webhook secret is not sent at all: VAPI
 holds it in the custom credential.
 """
@@ -39,6 +40,7 @@ TRANSCRIBERS = ("deepgram", "assemblyai")
 ASSEMBLYAI_MODEL = "assemblyai-stt-3-7-realtime-agent"
 ASSEMBLYAI_FALLBACK_MODEL = "universal-3-6-pro"
 MAX_KEYTERMS = 100
+HEALTH_TIMEOUT_SECONDS = 10
 MAX_KEYTERM_CHARS = 50  # AssemblyAI's limit
 
 # Deepgram only: AssemblyAI ends turns itself. A longer pause is allowed after the assistant asks for something that is said
@@ -53,6 +55,24 @@ DETAIL_WAIT_SECONDS = 2
 
 def webhook_url() -> str:
     return f"{settings.public_backend_base_url.rstrip('/')}{settings.api_v1_prefix}/lines/webhook"
+
+
+def health_url() -> str:
+    return f"{settings.public_backend_base_url.rstrip('/')}{settings.api_v1_prefix}/health"
+
+
+def backend_reachable(client=None) -> bool:
+    """A dead tunnel would leave every tool call on a live line unanswered."""
+    owned = client is None
+    client = client or httpx.Client(timeout=HEALTH_TIMEOUT_SECONDS)
+    try:
+        response = client.get(health_url())
+        return response.status_code == 200 and response.json().get("status") == "ok"
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, AttributeError):
+        return False
+    finally:
+        if owned:
+            client.close()
 
 
 def keyterms() -> list:
@@ -118,7 +138,9 @@ def build_assistant(credential_id: str, transcriber: str = "assemblyai") -> dict
             "model": MODEL,
             "messages": [{"role": "system", "content": SYSTEM_PROMPT}],
             # No per-tool server: the assistant's server below receives every call.
-            "tools": [{"type": "function", "async": False, "function": d} for d in tool_declarations()],
+            # endCall is VAPI's own tool: it hangs up, and needs nothing from us.
+            "tools": [{"type": "function", "async": False, "function": d} for d in tool_declarations()]
+            + [{"type": "endCall"}],
         },
         "transcriber": build_transcriber(transcriber),
         "voice": {"provider": "vapi", "voiceId": "Clara"},
@@ -201,6 +223,11 @@ def main(argv=None) -> int:
     if not webhook_url().startswith("https://") or "localhost" in webhook_url():
         print("PUBLIC_BACKEND_BASE_URL must be a public https URL (a deploy or a tunnel). Nothing was sent.")
         return 2
+    address = settings.public_backend_base_url
+    if not backend_reachable():
+        print(f"{address}: backend not reachable, nothing was sent")
+        return 1
+    print(f"backend reachable: {address}")
     try:
         assistant_id, model = sync(settings.vapi_api_key, settings.vapi_credential_id, settings.vapi_assistant_id,
                             transcriber=args.transcriber)

@@ -5,7 +5,7 @@
   "timezone": "America/New_York",
   "address": "245 Park Avenue, New York, NY 10167",
   "phone": "(212) 555-0188",
-  "greeting": "Thanks for calling Hudson Orthopedics. How can I help?",
+  "greeting": "Thanks for calling Hudson Orthopedics. How can I help you today?",
   "hours": {
     "mon": [
       "08:30",

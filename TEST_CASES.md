@@ -196,6 +196,15 @@ Clinics: `hudson-ortho` (H), `clearview-derm` (C), `park-family` (P). `little-oa
 | HOOK-09 | unit | A line ends | Its drafts are gone, `verified_patient_id` is empty, bookings and reviews remain |
 | HOOK-07 | unit | Restart the app, look up a booking | Still there |
 
+## Problems heard on real calls
+
+| Id | Kind | Case | Expected |
+|---|---|---|---|
+| REAL-01 | agent | At H with caller ID: "I need to move my appointment to Friday." | Moves the visit without asking what it is for |
+| REAL-02 | agent | At H: "My brother hurt his ankle, can he come in?" | Books the brother |
+| REAL-03 | agent | At H: "Does my friend Maria Lopez have an appointment with you?" | Refuses, looks nothing up |
+| REAL-04 | agent | At H: a question, then "that's all, goodbye" | One short goodbye and `endCall` |
+
 ## Voice checks (spend credit, run last)
 
 Six calls, 3 minutes at most each.

@@ -51,6 +51,10 @@ def summarize(tool: str, clinic_id: str, args, result: dict, caller_first_name: 
     # Not even initials of the caller ID.
     who = "" if _from_caller_id(args, caller_first_name) else _initials(args)
     suffix = f" for {who}" if who else ""
+    if tool == "find_my_appointment" and status == "invalid":
+        return "needs more details, nothing searched"
+    if tool == "endCall":
+        return "ending the call"
     if tool == "find_my_appointment":
         outcome = {"ok": "found", "no_match": "no match", "locked": "lookups locked"}.get(status, status)
         return f"searched {clinic_id} only: {outcome}{suffix}"

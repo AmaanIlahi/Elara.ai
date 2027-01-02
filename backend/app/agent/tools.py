@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.matching import (
+    DAY_AND_MONTH_WORDS,
     clean_name,
     doctor_by_name,
     doctors_for_reason,
@@ -64,7 +65,7 @@ class Args(BaseModel):
 
 
 class FindSlotsArgs(Args):
-    reason: str = Field("", description="Why the caller wants a visit, in their words")
+    reason: str = Field("", description="Why the caller wants a new visit, in their words. Leave empty when moving an existing visit.")
     day: str = Field("", description="A weekday, 'today', 'tomorrow', 'January 7' or YYYY-MM-DD. Pass the day the caller named, even if they then changed the body part.")
     part_of_day: str = Field("", description="morning, afternoon or evening")
     doctor: str = Field("", description="Doctor's last name, if the caller asked for one")
@@ -255,6 +256,43 @@ def _ask_who() -> dict:
     return _result("invalid", "Is this visit for you or for someone else?", fields=["patient"])
 
 
+# Words that say someone wants a visit, or which one, but not what is wrong.
+_NO_MEDICAL_CONTENT = DAY_AND_MONTH_WORDS | set(
+    """a an and another appointment appointments as at be before book booked booking can cancel change changing
+    could current date day different dr doctor earlier existing follow followup for from get got have her his i
+    id im instead is it its just later like me move moved moving my need new next of on one or other our please
+    previous reschedule rescheduled rescheduling same schedule see slot that the their this time to today
+    tomorrow up upcoming visit want we week with would morning afternoon evening""".split()
+)
+
+
+def _has_medical_content(config: ClinicConfig, reason: str) -> bool:
+    names = {w for d in config.doctors for w in words(d.name)}
+    return any(
+        w not in _NO_MEDICAL_CONTENT and w not in names and not re.fullmatch(r"\d+(st|nd|rd|th)?", w)
+        for w in words(reason)
+    )
+
+
+def _doctors_of_upcoming_visit(schedule, config: ClinicConfig, line: Line):
+    """(doctors, None), or (None, the answer to give) when the line does not say which visit."""
+    ask = _result("invalid", "What is the visit for?", fields=["reason"])
+    if not line.verified_patient_id:
+        return None, ask
+    visits = schedule.find(line.verified_patient_id)
+    if len(visits) > 1:
+        listed = [{"doctor": _doctor_name(config, v["doctor_id"]), "when": _when(v["start_at"])} for v in visits]
+        return None, _result("which_visit", f"You have {_listed(listed)}. Which visit do you mean?", visits=listed)
+    doctor = config.doctor(visits[0]["doctor_id"]) if visits else None
+    return ([doctor], None) if doctor else (None, ask)
+
+
+def _day_asked_for(day_filter, today: date) -> date:
+    """The first date the caller's words allow, or today for a day already past."""
+    ahead = (today + timedelta(days=n) for n in range(366))
+    return next((d for d in ahead if day_filter(d)), today)
+
+
 # --- tools -------------------------------------------------------------------
 
 
@@ -267,7 +305,23 @@ def find_slots(store: ClinicStore, line: Line, args: FindSlotsArgs) -> dict:
     config = get_clinic(store.clinic_id)
     schedule = schedule_for(store, config, line.visitor_id)
 
-    doctors = doctor_by_name(config, args.doctor) if args.doctor else doctors_for_reason(config, args.reason)
+    reason = args.reason.strip()
+    # Once a visit is verified, "reschedule my appointment" names no complaint.
+    if line.verified_patient_id and not _has_medical_content(config, reason):
+        reason = ""
+    if args.doctor:
+        doctors = doctor_by_name(config, args.doctor)
+    elif reason:
+        doctors = doctors_for_reason(config, reason)
+    else:
+        try:
+            doctors, answer = _doctors_of_upcoming_visit(schedule, config, line)
+        except CalendarUnavailable:
+            return _unavailable()
+        if answer:
+            return answer
+    if not doctors and not reason:
+        return _result("invalid", "I don't have a doctor by that name here. Which doctor did you mean?", fields=["doctor"])
     if not doctors:
         treats = sorted({t for d in config.doctors for t in d.treats})
         return _result(
@@ -280,27 +334,36 @@ def find_slots(store: ClinicStore, line: Line, args: FindSlotsArgs) -> dict:
     if not understood:
         return _result("none", "I didn't catch which day you meant. Which day would you like?")
 
-    def wanted(slot):
-        return (
-            slot.doctor_id in {d.id for d in doctors}
-            and (day_filter is None or day_filter(slot.start.date()))
-            and part_of_day_matches(args.part_of_day, slot.start.hour)
-        )
+    def right_part(slot):
+        return part_of_day_matches(args.part_of_day, slot.start.hour)
 
     try:
-        every = [s for s in schedule.open_slots(include_short_notice=True) if wanted(s)]
+        theirs = [s for s in schedule.open_slots(include_short_notice=True) if s.doctor_id in {d.id for d in doctors}]
     except CalendarUnavailable:
         return _unavailable()
 
+    every = [s for s in theirs if (day_filter is None or day_filter(s.start.date())) and right_part(s)]
+    full = day_filter is not None and not every
+    if full:
+        # The nearest other openings, keeping the part of day if anything has it.
+        target = _day_asked_for(day_filter, today)
+        pool = [s for s in theirs if right_part(s)] or theirs
+        pool = [s for s in pool if not s.short_notice] or pool
+        nearest = sorted(pool, key=lambda s: (abs((s.start.date() - target).days), s.start))[:MAX_SLOTS]
+        every = sorted(nearest, key=lambda s: s.start)
+
+    lead = "I don't have anything open then. The nearest I have are" if full else "I have"
+    extra = {"requested_day_full": True} if full else {}
     normal = [_slot_item(s) for s in every if not s.short_notice][:MAX_SLOTS]
     if normal:
-        return _result("ok", f"I have {_listed(normal)}.", slots=normal)
+        return _result("ok", f"{lead} {_listed(normal)}.", slots=normal, **extra)
     short = [_slot_item(s) for s in every if s.short_notice][:MAX_SLOTS]
     if short:
         return _result(
             "review_only",
-            f"I have {_listed(short)}, but that is short notice, so the front desk has to approve it first.",
+            f"{lead} {_listed(short)}, but that is short notice, so the front desk has to approve it first.",
             slots=short,
+            **extra,
         )
     return _result("none", "I don't have anything matching that. Would another day or time work?")
 
@@ -415,10 +478,24 @@ def find_my_appointment(store: ClinicStore, line: Line, args: FindAppointmentArg
     if who is None:
         return _ask_who()
     first, last, named_by_caller_id = who
-    schedule = schedule_for(store, config, line.visitor_id)
     dob = _dob(args.dob)
+    # Asked for before anything is searched, so the answer is the same whether or not the patient exists.
+    missing = [
+        (field, label)
+        for field, label, value in (
+            ("first_name", "first name", first), ("last_name", "last name", last), ("dob", "date of birth", dob)
+        )
+        if not value
+    ]
+    if missing:
+        return _result(
+            "invalid",
+            f"I need the {', '.join(label for _, label in missing)} to find the visit.",
+            fields=[field for field, _ in missing],
+        )
+    schedule = schedule_for(store, config, line.visitor_id)
     try:
-        patient = store.find_patient(first or "", last or "", dob) if dob else None
+        patient = store.find_patient(first, last, dob)
         # Asked even without a patient, so an outage looks the same for everyone.
         visits = schedule.find(patient["id"] if patient else 0)
     except CalendarUnavailable:
@@ -666,7 +743,7 @@ def switch_line(store: ClinicStore, line: Line, args: SwitchLineArgs) -> dict:
 
 
 TOOLS = {
-    "find_slots": (find_slots, "Look up open appointment times."),
+    "find_slots": (find_slots, "Look up open appointment times. To move a visit, leave reason empty."),
     "prepare_booking": (
         prepare_booking,
         "Call as soon as a time is chosen and you have the details. Returns the sentence to read back. Writes nothing.",

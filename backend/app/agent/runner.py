@@ -16,7 +16,11 @@ from app.lines import service as lines
 
 logger = logging.getLogger("elara.agent")
 
+# VAPI's own tool. It ends the call itself; if it is also sent to us, it is not an error.
+END_CALL = "endCall"
+
 LINE_CLOSED = {"status": "line_closed", "say": "This line is closed. Please start a new call."}
+ENDED = {"status": "ok", "say": ""}
 FAILED = {"status": "error", "say": "Sorry, something went wrong on my side. Let me try another way."}
 
 
@@ -45,7 +49,10 @@ def run_tool_calls(line_id: Optional[str], calls: List[dict], batch_id: Optional
     batch_id = batch_id or secrets.token_urlsafe(8)
     first = _load_line(line_id)
     if first is None:
-        return [{"id": c["id"], "name": c["name"], "result": dict(LINE_CLOSED)} for c in calls]
+        return [
+            {"id": c["id"], "name": c["name"], "result": dict(ENDED if c["name"] == END_CALL else LINE_CLOSED)}
+            for c in calls
+        ]
 
     results = []
     with ClinicStore(first.clinic_id) as store:
@@ -54,9 +61,11 @@ def run_tool_calls(line_id: Optional[str], calls: List[dict], batch_id: Optional
             # Re-read each time: switch_line may have closed the line mid-batch.
             line = _load_line(line_id)
             name = call["name"]
-            known = name in TOOLS
+            known = name in TOOLS or name == END_CALL
             args = None
-            if line is None:
+            if name == END_CALL:
+                result = dict(ENDED)
+            elif line is None:
                 result = dict(LINE_CLOSED)
             elif not known:
                 result = {"status": "error", "say": "I can't do that."}

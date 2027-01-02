@@ -22,6 +22,8 @@ def _parameters(model) -> dict:
 OPTIONAL = {"day", "part_of_day", "doctor", "code", "topic"}
 # Filled from caller ID when left out.
 OPTIONAL_FOR = {
+    # Empty when moving a visit: the visit's own doctor is used.
+    "find_slots": {"reason"},
     "prepare_booking": {"first_name", "last_name", "phone"},
     "find_my_appointment": {"first_name", "last_name"},
     "request_callback": {"first_name", "phone"},

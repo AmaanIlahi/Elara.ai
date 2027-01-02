@@ -129,7 +129,7 @@ def test_call_06_caller_id_alone_proves_nothing():
     CallerCall("hudson-ortho").book_own()
     wrong = CallerCall("hudson-ortho")
     assert wrong("find_my_appointment", patient="caller", dob="1991-01-01")["status"] == "no_match"
-    assert wrong("find_my_appointment", patient="caller")["status"] == "no_match"
+    assert wrong("find_my_appointment", patient="caller")["status"] == "invalid"
 
 
 def test_call_07_a_callback_uses_the_caller_id():
